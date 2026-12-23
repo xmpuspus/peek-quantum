@@ -16,7 +16,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 # Point PEEK at a copy of peek.sh to see which test notices a change.
 PEEK = pathlib.Path(os.environ.get("PEEK", ROOT / "peek.sh")).resolve()
 SHELLS = [s for s in ("sh", "dash", "bash", "zsh", "ksh", "mksh", "yash", "busybox sh") if shutil.which(s.split()[0])]
-TOOLS = "sh awk od tr cat mktemp mkfifo sleep rm grep head cut uname sed env printf".split()
+# Most shells have [, echo and printf inside. In yash, they work only if the system has them as programs too.
+TOOLS = "sh awk od tr cat mktemp mkfifo sleep rm grep head cut uname sed env printf echo [".split()
 NEW, OLD = 0x11EC, 0x1D
 
 

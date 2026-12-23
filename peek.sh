@@ -197,13 +197,13 @@ talk() ( # HOST PORT READER...
   i=0
   while [ $i -lt "${wait}0" ]; do
     if [ -e "$d/line.end" ]; then i=${wait}0; fi
-    answer=$("$@" "$d/answer"); [ "$answer" = unfinished ] || break
+    heard=$("$@" "$d/answer"); [ "$heard" = unfinished ] || break
     sleep 0.1; i=$((i + 1))
   done
   if [ ! -s "$d/answer" ]; then
-    if [ "$has_perl" ]; then [ -e "$d/line.up" ] || answer=unreachable; else [ ! -e "$d/line.end" ] || answer=unreachable; fi
+    if [ "$has_perl" ]; then [ -e "$d/line.up" ] || heard=unreachable; else [ ! -e "$d/line.end" ] || heard=unreachable; fi
   fi
-  quit "$d/line"; printf '%s\n' "$answer"
+  quit "$d/line"; printf '%s\n' "$heard"
 )
 
 # Send a TLS message to the IPv6 and to the IPv4 address of a server. They can have different locks, and a program can use

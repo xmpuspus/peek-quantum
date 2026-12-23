@@ -39,6 +39,7 @@ jobs:
 
   # Small systems without Python. Each one has another kind of nc, and only Debian has Perl.
   small:
+    name: small (${{ matrix.image }})
     strategy:
       fail-fast: false
       matrix:
