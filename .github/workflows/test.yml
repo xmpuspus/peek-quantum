@@ -1,0 +1,94 @@
+name: test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    env:
+      # Both systems have OpenSSL 3.5 or newer, so the comparison with real connections must run here.
+      PEEK_NEED_ALL: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Shells and versions of awk treat odd bytes in different ways, so more of them find more faults.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd
+      - run: python3 -m unittest -v
+
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: shellcheck -s sh peek.sh tests/small.sh survey/run.sh
+
+  # Small systems without Python. Each one has another kind of nc, and only Debian has Perl.
+  small:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: alpine
+            get: "true"
+          - image: debian:stable-slim
+            get: apt-get update -qq && apt-get install -qqy netcat-traditional
+          - image: ubuntu:latest
+            get: apt-get update -qq && apt-get install -qqy netcat-openbsd && rm /usr/bin/perl
+          - image: fedora
+            get: dnf install -qy nmap-ncat
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      IMAGE: ${{ matrix.image }}
+      GET: ${{ matrix.get }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm -v "$PWD:/repo:ro" "$IMAGE" sh -c "$GET && sh /repo/tests/small.sh"
+
+  # The GitHub Action itself, on real images. One must pass, and one must fail.
+  action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      CALL: import urllib.request as r; r.urlopen('https://PEEK/')
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./
+        with:
+          image: python:3.13-slim-trixie
+          run: python -c "${{ env.CALL }}"
+      - uses: ./
+        with:
+          image: python:3.13-slim-trixie
+      - id: old
+        continue-on-error: true
+        uses: ./
+        with:
+          image: python:3.13-slim-bookworm
+          run: python -c "${{ env.CALL }}"
+      - id: empty
+        continue-on-error: true
+        uses: ./
+      - env:
+          OLD: ${{ steps.old.outcome }}
+          EMPTY: ${{ steps.empty.outcome }}
+        run: test "$OLD $EMPTY" = "failure failure"

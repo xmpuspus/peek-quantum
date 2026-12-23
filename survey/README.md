@@ -1,0 +1,40 @@
+# 17 of 44 official language images still use an old lock
+
+We ran `sh peek.sh image` on 44 official Docker images on 23 December 2026. In each image, we looked at the language itself: `python3`, `node`, `ruby`, `php`, `go`, `java` or `cargo`.
+
+| Images | Old lock | New lock |
+|---|---|---|
+| Python 3.11, 3.12, 3.13, 3.14 and 3.15 | 5 on Debian 12 | 5 on Debian 13 |
+| Ruby 3.3, 3.4 and 4.0 | 3 on Debian 12 | 3 on Debian 13 |
+| PHP 8.2, 8.3, 8.4, 8.5 and 8.6 | 5 on Debian 12 | 5 on Debian 13 |
+| Java 8, 11, 17, 21, 25 and 27 (Temurin, on Ubuntu) | 4: Java 8 to 21 | 2: Java 25 and 27 |
+| Node.js 22, 24 and 26 | | 6 on Debian 12 and 13 |
+| Go 1.26 and 1.27 | | 4 on Debian 12 and 13 |
+| Rust 1 | | 2 on Debian 12 and 13 |
+| **All 44** | **17** | **27** |
+
+## Why Debian decides for some languages
+
+Python, Ruby and PHP use the OpenSSL library of the system. Debian 12 has OpenSSL 3.0, which does not know the new lock. Debian 13 has OpenSSL 3.5, which does.
+
+Node.js, Go and cargo bring their own library, so the system does not matter for them. Java also brings its own.
+
+## How we picked the images
+
+Docker keeps [a public list of its official images](https://github.com/docker-library/official-images/tree/9f24735100/library). From that list of 22 December 2026, we took seven languages. For each one, we took every version in the list. If a version came on both Debian 12 and 13, we took both. We took the small builds where they exist.
+
+[images.txt](images.txt) has all 44, and [images.csv](images.csv) has every answer with the exact digest of the image. The CSV also has the other tools that we found in the images, such as `curl` and `openssl`.
+
+## These results cover the default settings on one day
+
+- It shows what the language offers without any settings. An app can bring its own library and give another answer.
+- It is a picture of one day. The images change every week.
+- An old lock does not mean that an image is unsafe today.
+
+## Do it again
+
+You need Docker and about 6 GB of space:
+
+```sh
+sh survey/run.sh > survey/images.csv
+```

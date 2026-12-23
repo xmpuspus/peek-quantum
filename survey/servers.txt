@@ -1,0 +1,47 @@
+Checked on 23 December 2026, from Darwin 24.6.0
+
+$ sh peek.sh server github.com
+BAD: github.com accepts only an old lock, X25519.
+
+$ sh peek.sh server api.github.com
+BAD: api.github.com accepts only an old lock, X25519.
+
+$ sh peek.sh server ghcr.io
+BAD: ghcr.io accepts only an old lock, X25519.
+
+$ sh peek.sh server gitlab.com
+GOOD: gitlab.com accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh server bitbucket.org
+GOOD: bitbucket.org accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh server pypi.org
+GOOD: pypi.org accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh server registry.npmjs.org
+GOOD: registry.npmjs.org accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh server registry-1.docker.io
+GOOD: registry-1.docker.io accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh server proxy.golang.org
+GOOD: proxy.golang.org accepts the new lock, X25519MLKEM768.
+
+$ sh peek.sh ssh -F /dev/null github.com
+GOOD: ssh and github.com use a new lock, sntrup761x25519-sha512.
+
+$ sh peek.sh ssh -o KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512 github.com
+GOOD: ssh and github.com use a new lock, mlkem768x25519-sha256.
+
+$ sh peek.sh ssh -F /dev/null gitlab.com
+GOOD: ssh and gitlab.com use a new lock, mlkem768x25519-sha256.
+
+$ sh peek.sh ssh -o KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512 gitlab.com
+GOOD: ssh and gitlab.com use a new lock, mlkem768x25519-sha256.
+
+$ sh peek.sh ssh -F /dev/null bitbucket.org
+GOOD: ssh and bitbucket.org use a new lock, mlkem768x25519-sha256.
+
+$ sh peek.sh ssh -o KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512 bitbucket.org
+GOOD: ssh and bitbucket.org use a new lock, mlkem768x25519-sha256.
+

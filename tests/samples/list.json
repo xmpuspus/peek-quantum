@@ -1,0 +1,42 @@
+[
+  {
+    "file": "openssl-3.0",
+    "from": "Python 3.12 with OpenSSL 3.0 on Debian 12",
+    "new": false
+  },
+  {
+    "file": "openssl-3.5",
+    "from": "Python 3.13 with OpenSSL 3.5 on Debian 13",
+    "new": true
+  },
+  {
+    "file": "node-24",
+    "from": "Node.js 24",
+    "new": true
+  },
+  {
+    "file": "go-1.27",
+    "from": "Go 1.27",
+    "new": true
+  },
+  {
+    "file": "java-21",
+    "from": "Java 21 (Temurin)",
+    "new": false
+  },
+  {
+    "file": "java-25",
+    "from": "Java 25 (Temurin)",
+    "new": true
+  },
+  {
+    "file": "busybox",
+    "from": "wget in busybox",
+    "new": false
+  },
+  {
+    "file": "curl-macos",
+    "from": "curl with LibreSSL on macOS 15",
+    "new": false
+  }
+]

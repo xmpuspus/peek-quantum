@@ -1,0 +1,34 @@
+name: peek-quantum
+description: Fail the job when a program, a container image or a server still uses encryption that a future quantum computer can open.
+branding:
+  icon: lock
+  color: blue
+inputs:
+  run:
+    description: "A harmless command that connects to a server. It stops at its first message, unless it ignores proxy settings."
+    default: ""
+  image:
+    description: "A container image. With run, the command runs inside this image. Without run, we check the tools in it."
+    default: ""
+  server:
+    description: "One or more servers with a space between them, for example: example.com api.example.com:8443"
+    default: ""
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      env:
+        PEEK: ${{ github.action_path }}/peek.sh
+        RUN: ${{ inputs.run }}
+        IMAGE: ${{ inputs.image }}
+        SERVER: ${{ inputs.server }}
+      run: |
+        worst=0 checks=0
+        check() { checks=$((checks + 1)); sh "$PEEK" "$@" || { code=$?; [ "$code" -le "$worst" ] || worst=$code; }; }
+        set -f
+        for host in $SERVER; do check server "$host"; done
+        if [ "$IMAGE" ] && [ "$RUN" ]; then check image "$IMAGE" sh -c "$RUN"
+        elif [ "$IMAGE" ]; then check image "$IMAGE"
+        elif [ "$RUN" ]; then check run sh -c "$RUN"; fi
+        [ "$checks" -gt 0 ] || { echo "STOP: give me run, image or server."; exit 2; }
+        exit "$worst"

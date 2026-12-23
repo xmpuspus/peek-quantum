@@ -1,0 +1,586 @@
+#!/bin/sh
+# peek-quantum: can somebody record this connection now, and open it later with a quantum computer?
+#
+#   sh peek.sh                           check the tools on this computer. This part works offline
+#   sh peek.sh run COMMAND...            check a command and the server that it talks to
+#   sh peek.sh image IMAGE [COMMAND...]  check a container image
+#   sh peek.sh server HOST[:PORT]        check a server
+#   sh peek.sh ssh HOST                  check your SSH settings with a server
+#
+# It says GOOD (exit 0), BAD (exit 1), or STOP when it could not tell (exit 2).
+# To wait longer than 10 seconds for a slow program, set PEEK_WAIT=60.
+# It needs sh, awk, od, and Perl or nc. Version 0.1.0, MIT License, https://github.com/xmpuspus/peek-quantum
+
+# How it works: the first message of a connection is readable, and it lists the locks that a program offers.
+# The first answer is readable too, and it shows which lock the server picks. We read those two and hang up.
+
+[ -z "${ZSH_VERSION:-}" ] || emulate sh   # zsh has its own rules, so ask it to act like sh
+
+fixes=https://github.com/xmpuspus/peek-quantum/blob/main/docs/fixes.md
+tools="ssh git curl wget openssl python3 node java ruby php go cargo gh docker kubectl aws"
+later="Somebody can record it now, and a quantum computer can open it later."
+
+paint() { if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;%sm%s\033[0m' "$1" "$2"; else printf %s "$2"; fi; }
+word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 33 STOP;; esac; }
+tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '  %s\n' "$line"; done; } | tr -cd '\012\040-\176'; }   # without control codes
+first_line() { awk 'NR == 1 { print substr($0, 1, 200) }'; }
+good() { tell GOOD "$@"; exit 0; }
+bad() { tell BAD "$@"; exit 1; }
+cannot() { tell STOP "$@"; exit 2; }
+
+# ---- Reading the two messages ----
+
+hex() { od -An -v -tx1 "$@" | tr -d ' \n'; }
+
+# Every lock has a public number. The new ones all contain ML-KEM.
+lock_name() {
+  case $1 in
+    11ec) echo X25519MLKEM768;; 11eb) echo SecP256r1MLKEM768;; 11ed) echo SecP384r1MLKEM1024;;
+    0200) echo MLKEM512;; 0201) echo MLKEM768;; 0202) echo MLKEM1024;;
+    001d) echo X25519;; 001e) echo X448;; 0017) echo P-256;; 0018) echo P-384;; 0019) echo P-521;;
+    010[0-4]) echo "finite-field Diffie-Hellman";; tls1.2) echo "from TLS 1.2";; *) echo "number 0x$1";;
+  esac
+}
+lock_age() { case $1 in 11e[bcd]|020[012]) echo new;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
+# A list with one new lock is new.
+list_age() {
+  ages=" $(for lock in $1; do lock_age "$lock"; done | tr '\n' ' ')"
+  case $ages in *" new "*) echo new;; *" old "*) echo old;; *) echo unknown;; esac
+}
+
+# Print the locks in the first message of a program (01) or of a server (02).
+# Other results: "tls1.2" for a message that is not TLS 1.3, because the new locks need that version.
+# "none", "refused", "unfinished", or "other" for something that is not TLS.
+# With "size", print how many bytes the first message has.
+locks_in() { # 01|02|size FILE
+  hex "$2" | awk -v want="$1" '
+  function num(bytes,  v) { while (bytes-- > 0) { v = v * 256 + byte[substr(m, p, 2)]; p += 2 } return v + 0 }
+  function finish(answer) { print answer; finished = 1; exit }
+  BEGIN { for (i = 0; i < 256; i++) byte[sprintf("%02x", i)] = i }
+  { got = $0 }
+  END {
+    if (finished) exit
+    if (got ~ /^15/ && length(got) < 14) finish("unfinished")
+    while (got ~ /^1503..000201/) got = substr(got, 15)                      # a warning. The real answer comes after it
+    if (got ~ /^1503/) finish("refused")
+    # TLS can cut one message into several records. Put them together.
+    while (1) {
+      if (length(got) < 10) finish(got == "" || got ~ /^16/ ? "unfinished" : "other")
+      if (substr(got, 1, 4) != "1603") finish("other")
+      m = got; p = 7; n = 2 * num(2)
+      if (length(got) < 10 + n) finish("unfinished")
+      message = message substr(got, 11, n); got = substr(got, 11 + n); m = message; p = 3; size += 5 + n / 2
+      if (length(m) >= 8 && length(m) >= (end = 8 + 2 * num(3))) break
+    }
+    if (want != "02" && length(m) > end) finish("other")                      # something came right after it. We do not pass that on
+    if (want == "size") finish(size)
+    if (substr(m, 1, 2) != want) finish("other")
+    p = 9 + 2 * (2 + 32); n = num(1); p += 2 * n                             # version, random bytes, session
+    if (want == "01") { n = num(2); p += 2 * n; n = num(1); p += 2 * n }     # the ciphers that a program offers
+    else p += 2 * (2 + 1)                                                    # the cipher that a server picked
+    if (p > end + 1) finish("other")
+    if (p < end) { n = num(2); if (p + 2 * n != end + 1) finish("other") }
+    while (p < end) {
+      type = substr(m, p, 4); p += 4; n = 2 * num(2)
+      if (p + n > end + 1) finish("other")
+      if (want == "01" && type == "000a") { list = ""; for (i = p + 4; i < p + n; i += 4) list = list substr(m, i, 4) " " }
+      if (want == "02" && type == "0033" && n >= 4) list = substr(m, p, 4)
+      if (want == "01" && type == "002b") for (i = p + 2; i + 3 < p + n; i += 4) if (substr(m, i, 4) == "0304") tls13 = 1
+      if (want == "02" && type == "002b" && n == 4 && substr(m, p, 4) == "0304") tls13 = 1
+      p += n
+    }
+    print (!tls13 ? "tls1.2" : list != "" ? list : "none")
+  }'
+}
+
+# Print the key exchange list that an SSH server sends in its first message.
+# shellcheck disable=SC2329
+ssh_list_in() { # FILE
+  hex "$1" | awk '
+  function num(bytes,  v) { while (bytes-- > 0) { v = v * 256 + byte[substr($0, p, 2)]; p += 2 } return v + 0 }
+  BEGIN { for (i = 0; i < 256; i++) { byte[sprintf("%02x", i)] = i; text[sprintf("%02x", i)] = "?" }
+    for (i = 33; i < 127; i++) if (i != 92) text[sprintf("%02x", i)] = sprintf("%c", i) }      # only plain letters and signs
+  { seen = 1
+    for (p = 1; p < length($0); p += 2) {                                    # skip the lines before the first packet
+      if (start && substr($0, p, 2) != "0a") continue
+      if (!start) { start = 1; ssh = (substr($0, p, 8) == "5353482d"); continue }
+      start = 0; if (ssh) break }
+    p += 2; if (!ssh || length($0) < p + 9) { print "unfinished"; exit }
+    end = p + 8 + 2 * num(4); if (length($0) < end - 1) { print "unfinished"; exit }
+    p += 2; if (num(1) != 20) { print "other"; exit }
+    p += 32; n = num(4); if (p + 2 * n > end) { print "other"; exit }
+    for (; n > 0; n--) { out = out text[substr($0, p, 2)]; p += 2 }
+    print out }
+  END { if (!seen) print "unfinished" }'
+}
+
+# ---- Talking ----
+
+folder() { d=$(mktemp -d "$tmp/XXXXXX") && [ -n "$d" ] || cannot "there is no temporary folder"; }
+
+# Run a command. Write its process number to NAME.pid, and make NAME.end when it is over.
+# If we are cleaning up already, do not start it.
+# shellcheck disable=SC2016
+keep() { sh -c 'echo $$ >"$0.pid" && [ ! -e "${0%/*/*}/over" ] && exec "$@"' "$@"; echo $? >"$1.end"; }
+quit() { [ -e "$1.end" ] || [ ! -s "$1.pid" ] || kill "$(cat "$1.pid")"; } 2>/dev/null
+# The same for the command of the user. It can start more programs, so give all of them one group and stop the group.
+keep_group() {
+  # shellcheck disable=SC2016
+  if [ "$has_perl" ]; then
+    name=$1; shift; set -- "$name" perl -e 'setpgrp; exec { $ARGV[0] } @ARGV or print STDERR "$ARGV[0]: $!\n"; exit 127' "$@"
+  elif command -v setsid >/dev/null 2>&1; then name=$1; shift; set -- "$name" setsid "$@"; fi
+  keep "$@"
+}
+quit_group() { # NAME SIGNAL
+  [ -s "$1.pid" ] || return 0
+  kill "-$2" "-$(cat "$1.pid")" || [ -e "$1.end" ] || kill "-$2" "$(cat "$1.pid")"
+} 2>/dev/null
+# End the command at once. A polite signal would let a shell script go on with its next step.
+end_group() { # NAME
+  if [ -s "${1%/*}/box" ]; then $box rm -f "$(cat "${1%/*}/box")"; fi
+  if [ "$gentle" ]; then
+    quit_group "$1" TERM; i=0; while [ ! -e "$1.end" ] && [ $i -lt 30 ]; do sleep 0.1; i=$((i + 1)); done
+  fi
+  quit_group "$1" KILL
+  if [ -s "${1%/*}/box" ]; then $box rm -f "$(cat "${1%/*}/box")"; fi
+} >/dev/null 2>&1
+
+# Open a connection, or wait for one on this computer. Pass its bytes to and from standard output and input.
+# Perl comes with macOS, Debian and Ubuntu. Small systems such as Alpine have nc.
+# shellcheck disable=SC2016
+wire='
+  my ($limit, $how, $host, $port, $mark, $family) = @ARGV; my $line; $SIG{PIPE} = "IGNORE"; alarm $limit;
+  if ($how eq "listen") {
+    my $door = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1) or exit 1;
+    open my $file, ">", "$host.new"; print $file $door->sockport; close $file; rename "$host.new", $host;
+    $line = $door->accept;
+  } else {
+    # Perl skips IPv6 when the computer has only ::1. If the address itself is IPv6, do not skip it.
+    my @to = (PeerHost => $host, PeerPort => $port, $host =~ /:/ ? (GetAddrInfoFlags => 0) : ());
+    # Most programs try IPv6 first, and they do not wait long for it.
+    $line = IO::Socket::IP->new(@to, Family => AF_INET6, Timeout => 1) if $family ne "inet";
+    $line ||= IO::Socket::IP->new(@to, Family => AF_INET, Timeout => 4) if $family ne "inet6";
+    $line or exit 1;
+    open my $file, ">", $mark; close $file;
+  }
+  my $both = IO::Select->new($line, *STDIN);
+  while (my @ready = $both->can_read) {
+    for my $from (@ready) {
+      if (!sysread $from, my $bytes, 65536) { exit if $from == $line; $both->remove($from); next }
+      else { syswrite $from == $line ? *STDOUT : $line, $bytes }
+    }
+  }'
+connect() { # NAME HOST PORT. It makes the file NAME.up when the server is there
+  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $((wait * 3 + 10)) connect "$2" "$3" "$1.up" "$family"
+  else keep "$1" nc -w 5 "$2" "$3"; fi
+}
+await() { # NAME FILE_FOR_THE_PORT
+  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $((wait * 3 + 10)) listen "$2"; return; fi
+  # Take a number that no other tool has. The file makes it ours.
+  tries=0 ours=
+  while [ $tries -lt 20 ]; do
+    tries=$((tries + 1)) port=$((20000 + $(od -An -tu2 -N2 /dev/urandom) % 12000))
+    if (set -C; : >"$tmp/port-$port") 2>/dev/null; then ours=yes; break; fi
+  done
+  [ "$ours" ] || return 1
+  { sleep 0.3; [ -e "$1.end" ] || echo "$port" >"$2"; } &
+  # There are several versions of nc. Two of them want -p before the port.
+  case $(nc -h 2>&1) in *BusyBox*|*"[v1."*) keep "$1" nc -l -s 127.0.0.1 -p "$port";; *) keep "$1" nc -l 127.0.0.1 "$port";; esac
+}
+
+# Send standard input to a server. Read until READER understands the answer, or print "unreachable".
+talk() ( # HOST PORT READER...
+  ulimit -f 128   # a first answer is small, so nobody can fill the disk
+  folder; cat >"$d/message"; mkfifo "$d/in"; host=$1 port=$2; shift 2
+  connect "$d/line" "$host" "$port" <"$d/in" >"$d/answer" 2>/dev/null &
+  exec 3>"$d/in"; cat "$d/message" >&3 2>/dev/null
+  i=0
+  while [ $i -lt "${wait}0" ]; do
+    if [ -e "$d/line.end" ]; then i=${wait}0; fi
+    answer=$("$@" "$d/answer"); [ "$answer" = unfinished ] || break
+    sleep 0.1; i=$((i + 1))
+  done
+  if [ ! -s "$d/answer" ]; then
+    if [ "$has_perl" ]; then [ -e "$d/line.up" ] || answer=unreachable; else [ ! -e "$d/line.end" ] || answer=unreachable; fi
+  fi
+  quit "$d/line"; printf '%s\n' "$answer"
+)
+
+# Send a TLS message to the IPv6 and to the IPv4 address of a server. They can have different locks, and a program can use
+# either one. So print the worse answer. If the two differ, say which address it was, for example "001d IPv4".
+ask() ( # HOST PORT, and the message on standard input
+  folder; cat >"$d/first"
+  [ "$has_perl" ] || { talk "$1" "$2" locks_in 02 <"$d/first"; exit; }
+  six=unreachable four=unreachable
+  case $1 in *[!0-9.]*) family=inet6; six=$(talk "$1" "$2" locks_in 02 <"$d/first");; esac   # not for 10.0.0.1
+  case $1 in *:*) ;; *) family=inet; four=$(talk "$1" "$2" locks_in 02 <"$d/first");; esac   # not for ::1
+  case $six:$four in "$four:$six"|unreachable:*) echo "$four"; exit;; *:unreachable) echo "$six"; exit;; esac
+  case $(lock_age "$six"):$(lock_age "$four") in new:new) echo "$six";; new:*|*:old) echo "$four IPv4";; *) echo "$six IPv6";; esac
+)
+split() { over=''; case $answer in *' '*) over=" over ${answer#* }" answer=${answer%% *};; esac; }
+
+# Write our own first message. It offers only new locks, or the common ones of both kinds.
+size() { printf "%0$1x" $((${#2} / 2)); }
+greeting() { # HOST new|both
+  case $1 in
+    *:*) n='';;
+    *[!0-9.]*) n=$(printf %s "$1" | hex); n=00$(size 4 "$n")$n; n=$(size 4 "$n")$n; n=0000$(size 4 "$n")$n;;
+    *) n='';;   # a plain address such as 10.0.0.1 has no name to send
+  esac
+  if [ "$2" = new ]; then ciphers=130113021303 list=11ec11eb11ed020102000202 versions=0304
+  else ciphers=130113021303c02bc02fc02cc030cca9cca8009c002f list=11ec001d001700180019001e versions=03040303; fi
+  list=$(size 4 "$list")$list versions=$(size 2 "$versions")$versions
+  n=${n}000a$(size 4 "$list")${list}000b00020100000d0012001004030804040105030805050108060601
+  n=${n}002b$(size 4 "$versions")${versions}003300020000ff01000100
+  n=0303$(hex -N32 /dev/urandom)20$(hex -N32 /dev/urandom)$(size 4 "$ciphers")${ciphers}0100$(size 4 "$n")$n
+  n=01$(size 6 "$n")$n
+  n=160301$(size 4 "$n")$n
+  # shellcheck disable=SC2059
+  printf "$(awk -v h="$n" 'BEGIN { for (i = 0; i < 256; i++) o[sprintf("%02x", i)] = sprintf("\\%03o", i)
+    for (i = 1; i < length(h); i += 2) printf "%s", o[substr(h, i, 2)] }')"
+}
+answer_to() { # HOST PORT new|both. The result is in "answer" and "over"
+  answer=$(greeting "$1" "$3" | ask "$1" "$2"); split
+  case $3:$answer in both:11e[bd]|both:020*) answer=other;; esac   # we did not offer these
+}
+
+# Listen on this computer for one program. As a proxy, first read which server it wants, and say yes.
+listen() { # proxy|direct
+  folder; mkfifo "$d/in" "$d/out"; : >"$d/hello"; : >"$d/wants"; cr=$(printf '\r')
+  await "$d/line" "$d/port" <"$d/in" >"$d/out" 2>/dev/null &
+  {
+    ulimit -f 128
+    exec 3>"$d/in" <"$d/out"
+    if [ "$1" = proxy ]; then
+      IFS= read -r line; printf '%s\n' "${line%"$cr"}" >"$d/wants"
+      while IFS= read -r line && [ -n "${line%"$cr"}" ]; do :; done
+      case $(cat "$d/wants") in CONNECT*) printf 'HTTP/1.0 200 OK\r\n\r\n' >&3;; esac
+    fi
+    keep "$d/cat" cat >"$d/hello"
+  } 2>/dev/null &
+  i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
+}
+
+# Run a program, and keep its first message. We never answer it, so the program gets no further.
+catch() { # COMMAND...
+  # In "docker run", put our settings in place of a mark. As arguments, they win over the settings of the image and of docker.
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    word=$1; shift; n=$((n - 1))
+    case $box:$word in
+      ?*:@settings@)
+        echo "peek-$$-${d##*/}" >"$d/box"; set -- "$@" --name "peek-$$-${d##*/}" -e NO_PROXY= -e no_proxy=
+        for name in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; do set -- "$@" -e "$name=$proxy"; done
+        [ -z "$proxy" ] || set -- "$@" -e NODE_USE_ENV_PROXY=1 -e "JAVA_TOOL_OPTIONS=$java";;
+      *) set -- "$@" "$word";;
+    esac
+  done
+  keep_group "$d/program" "$@" >/dev/null 2>"$d/log" </dev/null &
+  i=0 over=0 caught=
+  while [ $i -lt "${wait}0" ]; do
+    offered=$(locks_in 01 "$d/hello"); [ "$offered" = unfinished ] || break
+    case $(cat "$d/wants") in ''|CONNECT*) ;; *) break;; esac
+    [ ! -e "$d/program.end" ] || over=$((over + 1)); [ $over -lt 4 ] || break
+    sleep 0.1; i=$((i + 1))
+  done
+  # Stop the program first and close the line after that. While the line is open, the program waits for an answer.
+  [ -e "$d/program.end" ] || caught=yes
+  end_group "$d/program"; quit "$d/line"; quit "$d/cat"
+}
+
+# ---- The five checks ----
+
+# Split https://example.com:8443/page into a host and a port.
+address() { # ADDRESS DEFAULT_PORT
+  host=${1#*://}; host=${host%%/*}; host=${host##*@} port=$2
+  case $host in \[*[!0-9A-Fa-f:.]*\]*) ;; \[*\]|\[*\]:[0-9]*)   # an IPv6 address, such as [::1]:443
+    port=${host##*\]}; port=${port#:}; port=${port:-$2} host=${host#\[}; host=${host%%\]*}
+    case $port in *[!0-9]*) ;; *) return;; esac;;
+  esac
+  case $host in *:*) port=${host##*:} host=${host%:*};; esac
+  case $host:$port in :*|*[!A-Za-z0-9.:_-]*|*:|*:*[!0-9]*|-*) cannot "\"${1##*@}\" is not a server address";; esac
+}
+
+check_server() {
+  case $1 in [Hh][Tt][Tt][Pp]://*) cannot "that is a plain HTTP address, and plain HTTP does not have a lock." "To check HTTPS, leave out http://";; esac
+  address "$1" 443
+  answer_to "$host" "$port" new
+  [ "$answer" != unreachable ] || cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"
+  # A refusal can have other reasons. Offer old locks too before we blame the new one.
+  [ "$(lock_age "$answer")" = new ] || answer_to "$host" "$port" both
+  case $(lock_age "$answer") in
+    new) good "$host accepts the new lock, $(lock_name "$answer").";;
+    old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Fixes: $fixes";;
+  esac
+  cannot "$host did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
+}
+
+check_ssh() { # HOST, or options of ssh and HOST
+  settings=$(ssh -G "$@" 2>/dev/null) || cannot "ssh does not understand: ssh $*"
+  setting() { printf '%s\n' "$settings" | awk -v name="$1" '$1 == name && !seen { sub(/^[^ ]* /, ""); print; seen = 1 }'; }
+  host=$(setting hostname) port=$(setting port) family=$(setting addressfamily)
+  case $has_perl:$family in :inet*) cannot "your SSH settings use only one kind of address, and I need Perl to follow that.";; esac
+  case "$(setting proxyjump) $(setting proxycommand)" in ' '|'none '|' none'|'none none') ;; *) cannot "your settings reach $host through another computer, and I cannot follow that.";; esac
+  case $(setting gssapikeyexchange) in yes) cannot "your SSH settings use Kerberos, and that can pick another lock.";; esac
+  theirs=$(printf 'SSH-2.0-peek\r\n' | talk "$host" "$port" ssh_list_in)
+  [ "$theirs" != unreachable ] || cannot "I cannot connect to $host on port $port."
+  case $theirs in unfinished|other|'') cannot "$host did not answer like an SSH server.";; esac
+  picked=$(first_match "$(setting kexalgorithms)" "$theirs")
+  case $picked in
+    *mlkem*|*sntrup*) good "ssh and $host use a new lock, $picked.";;
+    '') cannot "ssh and $host have no lock in common.";;
+  esac
+  case $theirs in *mlkem*|*sntrup*) who="$host has a new lock, so the fix is on your side.";; *) who="$host has only old locks.";; esac
+  bad "ssh and $host use an old lock, $picked." "$who" "$later" "Fixes: $fixes"
+}
+# SSH uses the first entry of your list that the server has too.
+first_match() { printf '%s\n%s\n' "$2" "$1" | awk 'NR == 1 { n = split($0, a, ","); for (i = 1; i <= n; i++) has[a[i]] = 1 }
+  NR == 2 { n = split($0, a, ","); for (i = 1; i <= n; i++) if (a[i] in has) { print a[i]; exit } }'; }
+
+# Is the word PEEK in here, and not only a part of another word?
+has_mark() { case $1 in PEEK|PEEK[!A-Za-z0-9_]*|*[!A-Za-z0-9_]PEEK|*[!A-Za-z0-9_]PEEK[!A-Za-z0-9_]*) return 0;; esac; return 1; }
+
+# Write our address in place of each such word. The dot at the end keeps the last line break.
+put_address() { printf '%s.' "$1" | awk -v address="$here:$port" '{
+  for (done = ""; i = index($0, "PEEK"); $0 = substr($0, i + 4)) {
+    done = done substr($0, 1, i - 1); alone = done !~ /[A-Za-z0-9_]$/ && substr($0, i + 4, 1) !~ /[A-Za-z0-9_]/
+    done = done (alone ? address : "PEEK") }
+  printf "%s%s", (NR > 1 ? "\n" : ""), done $0 }'; }
+
+# Run "COMMAND..." after "PREFIX...", catch its first message, show that to the real server, and read the answer.
+check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
+  label=$1 here=$2; shift 2
+  mode=proxy; for word; do ! has_mark "$word" || mode=direct; done
+  listen $mode
+  n=$#
+  while [ "$n" -gt 0 ]; do   # write our address in place of the word PEEK
+    word=$1; shift; n=$((n - 1))
+    ! has_mark "$word" || word=$(put_address "$word") word=${word%.}
+    set -- "$@" "$word"
+  done
+  proxy=; [ "$mode" = direct ] || proxy=http://$here:$port
+  java="-Dhttps.proxyHost=$here -Dhttps.proxyPort=$port -Dhttp.proxyHost=$here -Dhttp.proxyPort=$port"
+  own_proxy=
+  if [ "$image" ]; then
+    # Only the container gets these settings, in "catch". The docker command itself must keep its own.
+    settings=$($box image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$image" 2>/dev/null)
+    ! printf '%s\n' "$settings" | grep '^\(HTTPS_PROXY\|https_proxy\|ALL_PROXY\|all_proxy\)=.' >/dev/null || own_proxy=yes
+    ! grep -q '"httpsProxy"' "${DOCKER_CONFIG:-${HOME:-}/.docker}/config.json" 2>/dev/null || own_proxy=yes
+    java="$(printf '%s\n' "$settings" | sed -n 's/^JAVA_TOOL_OPTIONS=//p') $java"
+  else
+    own_proxy=${HTTPS_PROXY:-${https_proxy:-${ALL_PROXY:-${all_proxy:-}}}}
+    unset ALL_PROXY all_proxy
+    for name in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do if [ "$proxy" ]; then export "$name=$proxy"; else unset $name; fi; done
+    [ -z "$proxy" ] || export NODE_USE_ENV_PROXY=1 JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} $java"
+  fi
+  catch "$@"
+  wants=$(cat "$d/wants")
+  if [ "$mode" = proxy ]; then
+    case $wants in
+      CONNECT\ *) wants=${wants#* }; address "${wants%% *}" 443;;
+      *\ http://*) wants=${wants#* }; address "${wants%% *}" 80; bad "$label talks to $host without any lock." "It uses plain HTTP, so anybody on the way can read it today.";;
+      *) nothing "$label";;
+    esac
+  fi
+  case $offered in
+    unfinished) nothing "$label";;
+    other) case $(hex -N4 "$d/hello") in
+        47455420|504f5354|48454144|50555420) bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";; esac
+      cannot "$label sent something that is not TLS.";;
+  esac
+  ours=$(list_age "$offered")
+  [ "$ours" != unknown ] || cannot "$label offers only locks that I do not know."
+  if [ "$mode" = direct ]; then
+    [ "$ours" != new ] || good "$label offers the new lock." "A real connection uses it only if the server accepts it too."
+    bad "$label offers only old locks." "$later" "Fixes: $fixes"
+  fi
+  if [ "$own_proxy" ]; then answer=proxy
+  else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port"); split; fi
+  # A server can pick only what the program offers.
+  case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
+  case $(lock_age "$answer") in
+    new) good "$label and $host use the new lock, $(lock_name "$answer").";;
+    old) what="$label and $host use an old lock$over, $(lock_name "$answer").";;
+    *)
+      case $answer in
+        unreachable) problem="I cannot connect to $host";;
+        proxy) problem="your settings have a proxy (HTTPS_PROXY), and I cannot follow it";;
+        refused) problem="$host refuses the connection";;
+        *) problem="$host did not answer like a TLS server";;
+      esac
+      [ "$ours" != new ] || cannot "$label offers the new lock, but $problem."
+      if [ "$answer" = refused ]; then
+        answer_to "$host" "$port" new
+        [ "$(lock_age "$answer")" != new ] || bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
+      fi
+      bad "$label offers only old locks." "$problem, so I did not check that side." "$later" "Fixes: $fixes";;
+  esac
+  # Which side has to change?
+  answer_to "$host" "$port" new
+  case $answer in refused) theirs=old;; *) theirs=$(lock_age "$answer");; esac
+  case $ours:$theirs in
+    new:new) who="Both sides have the new one, but their settings put an old one first.";;
+    new:old) who="$label offers the new one. $host does not accept it.";;
+    old:new) who="$host accepts the new one. $label does not offer it.";;
+    old:old) who="$label does not offer the new one, and $host does not accept it.";;
+    new:*) who="$label offers the new one. I could not find out if $host accepts it.";;
+    *) who="$label does not offer the new one. I could not find out if $host accepts it.";;
+  esac
+  bad "$what" "$who" "$later" "Fixes: $fixes"
+}
+nothing() {
+  code=$(cat "$d/program.end" 2>/dev/null)
+  [ -z "$caught" ] || code=0   # we stopped it
+  case $code in
+    ''|0) ;;
+    125|126|127) cannot "I cannot run this command." "$(first_line <"$d/log")";;
+    *) cannot "$1 ended with code $code before it connected." "$(grep . "$d/log" | tail -n 1 | first_line)";;
+  esac
+  cannot "$1 did not connect through me." "It may ignore proxy settings, use SSH, or need no connection." \
+    "Write PEEK in place of the server's address, for example: sh peek.sh run myapp --url https://PEEK/"
+}
+
+# Make one well-known tool say hello to this computer. The answer is one word.
+check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
+  tool=$1 here=$2; shift 2
+  if [ "$tool" = ssh ]; then
+    # This one only prints its settings. It does not connect, so it does not need ours.
+    n=$#; while [ "$n" -gt 0 ]; do word=$1; shift; n=$((n - 1)); [ "$word" = @settings@ ] || set -- "$@" "$word"; done
+    list=$("$@" ssh -G example.com 2>/dev/null) || list=
+    list=$(printf '%s\n' "$list" | awk '$1 == "kexalgorithms" { print $2 }')
+    case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
+    exit
+  fi
+  [ $# -gt 0 ] || unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+  listen direct; to=$here:$port
+  cd "$d" || exit   # some tools load files from the folder where they run
+  case $tool in
+    git) set -- "$@" git ls-remote "https://$to/x";;
+    curl) set -- "$@" curl -sk -m 5 "https://$to/";;
+    wget) set -- "$@" wget -q -T 5 -O /dev/null "https://$to/";;
+    openssl) set -- "$@" openssl s_client -connect "$to";;
+    python3) set -- "$@" python3 -c "import urllib.request as r; r.urlopen('https://$to/', timeout=5)";;
+    node) set -- "$@" node -e "require('https').get('https://$to/').on('error', () => {})";;
+    java) # shellcheck disable=SC2016
+      set -- "$@" sh -c 'cd "$(mktemp -d "$0/XXXXXX" 2>/dev/null || mktemp -d)" && echo "class P {
+        public static void main(String[] a) throws Exception { new java.net.URL(\"$1\").openStream(); } }" >P.java &&
+        javac P.java && java P' "$d" "https://$to/";;
+    ruby) set -- "$@" ruby -rnet/http -e "Net::HTTP.get(URI('https://$to/'))";;
+    php) set -- "$@" php -r "file_get_contents('https://$to/');";;
+    go) set -- "$@" env "GOPROXY=https://$to" GOFLAGS=-mod=mod go list -m example.com/x@latest;;
+    cargo) set -- "$@" cargo search --index "sparse+https://$to/" x;;
+    gh) set -- "$@" env GH_TOKEN=not-a-token gh api "https://$to/";;
+    docker) set -- "$@" docker manifest inspect "$to/x:1";;
+    kubectl) set -- "$@" kubectl "--server=https://$to" --token=not-a-token version;;
+    aws) set -- "$@" aws --endpoint-url "https://$to" --region us-east-1 --no-sign-request sts get-caller-identity;;
+  esac
+  catch "$@"
+  case $offered in unfinished|other) echo STOP;; *) case $(list_age "$offered") in new) echo GOOD;; old) echo BAD;; *) echo STOP;; esac;; esac
+)
+
+# Check many tools at the same time, and print one line for each.
+check_tools() { # WHAT ADDRESS_OF_THIS_COMPUTER LIST PREFIX...
+  what=$1 here=$2 list=$3; shift 3
+  for tool in $list; do check_tool "$tool" "$here" "$@" >"$tmp/$tool.answer" & done
+  wait
+  all=0 old=0 unknown=0
+  for tool in $list; do
+    read -r answer note <"$tmp/$tool.answer" || answer=STOP
+    case $answer in BAD) old=$((old + 1)) all=$((all + 1));; GOOD) all=$((all + 1));; *) unknown=$((unknown + 1)) answer=STOP note="could not tell";; esac
+    if [ $# -eq 0 ]; then
+      place=$(command -v "$tool" | tr -cd '\040-\176'); case $place in "${HOME:-/}"/*) place="~${place#"$HOME"}";; esac
+      note="$place${note:+, $note}"
+    fi
+    printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$(printf '%-9s %s' "$tool" "$note" | sed 's/ *$//')"
+  done
+  echo
+  [ $all -gt 0 ] || cannot "I could not check any tool $what." "Give me a command, for example: sh peek.sh run curl https://example.com"
+  if [ $unknown = 0 ]; then set --; else set -- "I could not check $unknown more."; fi
+  [ $old = 0 ] || bad "$old of $all tools $what use an old lock." "$@" "$later" "Fixes: $fixes"
+  [ $unknown = 0 ] || cannot "$all tools $what offer the new lock, but I could not check $unknown more."
+  good "$all of $all tools $what offer the new lock."
+}
+
+check_computer() {
+  list=
+  for tool in $tools; do
+    place=$(command -v "$tool") || continue
+    # A new Mac has empty copies of these tools. They open a window that asks you to install them.
+    case $(uname):$place in
+      Darwin:/usr/bin/git|Darwin:/usr/bin/python3) xcode-select -p >/dev/null 2>&1 || continue;;
+      Darwin:/usr/bin/java) /usr/libexec/java_home >/dev/null 2>&1 || continue;;
+    esac
+    list="$list $tool"
+  done
+  echo "The tools on this computer:"; echo
+  check_tools "on this computer" 127.0.0.1 "$list"
+}
+
+check_image() {
+  image=$1; shift
+  box=docker; command -v docker >/dev/null 2>&1 || box=podman
+  command -v $box >/dev/null 2>&1 || cannot "this computer has no docker and no podman."
+  # A container on another computer cannot reach us.
+  case ${DOCKER_HOST:-$($box context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null)} in
+    *://localhost*|*://127.*) ;;
+    tcp://*|ssh://*|http*://*) cannot "Docker runs the containers on another computer, and they cannot reach me there." \
+      "Run this script inside the image: https://github.com/xmpuspus/peek-quantum/blob/main/docs/ci.md";;
+  esac
+  # On Linux, the container can use our network. On a Mac, it runs in a small Linux machine and needs another address.
+  case $(uname):$($box info 2>/dev/null) in
+    *"Docker Desktop"*|Darwin:*) here=host.docker.internal net=bridge;;
+    *) here=127.0.0.1 net=host;;
+  esac
+  $box image inspect "$image" >/dev/null 2>&1 || why=$($box pull -q "$image" 2>&1) ||
+    cannot "I cannot get the image $image." "$(printf '%s\n' "$why" | first_line)"
+  if [ $# -gt 0 ]; then
+    check_command "$image" "$here" $box run --rm --init --network $net @settings@ --entrypoint '' "$image" "$@"
+  fi
+  # shellcheck disable=SC2016
+  found=$($box run --rm --network none -e HTTPS_PROXY= -e https_proxy= -e HTTP_PROXY= -e http_proxy= --entrypoint sh "$image" -c 'for t in $0; do command -v "$t" >/dev/null 2>&1 && echo "$t"; done; :' "$tools" 2>/dev/null) ||
+    cannot "$image has no shell, so I cannot look for tools in it." "Give me a command that it can run: sh peek.sh image $image COMMAND..."
+  found=" $(printf %s "$found" | tr '\n' ' ') " list=
+  for tool in $tools; do case $found in *" $tool "*) list="$list $tool";; esac; done
+  [ -n "$list" ] || cannot "$image has none of the tools that I know." "Give me a command that connects: sh peek.sh image $image COMMAND..."
+  echo "The tools in $image:"; echo
+  check_tools "in $image" "$here" "$list" $box run --rm --init --network $net @settings@ --entrypoint '' "$image"
+}
+
+# Stop what still runs, and remove our folder. A helper can write its last line into it at the same moment, so try again.
+# shellcheck disable=SC2329
+clean_up() {
+  [ -n "$tmp" ] || return 0
+  : >"$tmp/over"
+  for name in "$tmp"/*/program.pid; do [ ! -e "$name" ] || end_group "${name%.pid}"; done
+  for name in "$tmp"/*/*.pid; do case $name in */program.pid) ;; *) quit "${name%.pid}";; esac; done
+  i=0; until rm -rf "$tmp" 2>/dev/null || [ "$i" -ge 30 ]; do sleep 0.1; i=$((i + 1)); done
+}
+
+main() {
+  export LC_ALL=C
+  unset NO_PROXY no_proxy
+  wait=${PEEK_WAIT:-10}   # seconds for each step
+  case $wait in ''|0*|*[!0-9]*|?????*) cannot "PEEK_WAIT must be a number of seconds, and less than 10000.";; esac
+  for tool in awk od mktemp mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
+  has_perl=; if perl -MIO::Socket::IP -e 1 2>/dev/null; then has_perl=yes; fi
+  [ "$has_perl" ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
+  tmp=''; trap clean_up EXIT; trap 'exit 2' HUP INT PIPE TERM
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/peek.XXXXXX") && [ -n "$tmp" ] || cannot "there is no temporary folder"
+  image='' box='' gentle='' proxy='' family=any
+  [ $# -gt 0 ] || check_computer
+  case $1 in
+    run) shift; [ $# -gt 0 ] || cannot "give me a command to run."
+      name=${1##*/}
+      case $name in
+        env|sh|bash) name="Your command";;
+        docker|podman|nerdctl) gentle=yes;;   # these must get the time to stop their container
+      esac
+      check_command "$name" 127.0.0.1 "$@";;
+    image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
+    server) [ $# -eq 2 ] || cannot "give me one server, for example: sh peek.sh server example.com"; check_server "$2";;
+    ssh) shift; [ $# -gt 0 ] || cannot "give me a host, for example: sh peek.sh ssh github.com"; check_ssh "$@";;
+    *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" 2>/dev/null; case $1 in help|-h|--help) exit 0;; esac; exit 2;;
+  esac
+}
+main "$@"

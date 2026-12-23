@@ -1,0 +1,765 @@
+"""The five checks, against servers and programs on this computer. Some of them are broken, slow or dishonest."""
+
+import os
+import re
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+
+from tests.helpers import NEW, OLD, PEEK, REFUSED, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
+from tests.test_messages import packet
+
+
+def slow(data, size=9, pause=0.002):
+    def answer(line):
+        read_hello(line)
+        for i in range(0, len(data), size):
+            line.sendall(data[i : i + size])
+            time.sleep(pause)
+        line.recv(1)
+
+    return answer
+
+
+def always(data):
+    def answer(line):
+        line.recv(5000)
+        line.sendall(data)
+
+    return answer
+
+
+class Server(Case):
+    def test_new_lock(self):
+        with serve(picks(NEW, OLD)) as host:
+            for address in host, f"https://{host}/page?x=1", f"tls://{host}":
+                self.check("GOOD", self.peek("server", address), "127.0.0.1 accepts the new lock, X25519MLKEM768.")
+
+    def test_old_lock(self):
+        for group, name in ((OLD, "X25519"), (0x17, "P-256"), (0x18, "P-384")):
+            with serve(picks(group)) as host:
+                self.check("BAD", self.peek("server", host), f"accepts only an old lock, {name}.", "docs/fixes.md")
+
+    def test_other_new_locks(self):
+        for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
+            with serve(picks(group, OLD)) as host:
+                self.check("GOOD", self.peek("server", host), f"accepts the new lock, {name}.")
+
+    def test_tls_1_2(self):
+        def answer(line):
+            _, offered = read_hello(line)
+            line.sendall(reply(None) if OLD in offered else b"\x15\x03\x03\x00\x02\x02\x46")
+
+        with serve(answer) as host:
+            self.check("BAD", self.peek("server", host), "accepts only an old lock, from TLS 1.2.")
+
+    def test_answer_in_small_pieces(self):
+        with serve(slow(reply(NEW, share=b"\x04\x60" + b"k" * 1120, size=300))) as host:
+            self.check("GOOD", self.peek("server", host, wait=5))
+
+    def test_a_refusal_alone_is_not_bad(self):
+        # A server can refuse for many reasons. It must say yes to an old lock before we call it BAD.
+        with serve(always(REFUSED)) as host:
+            self.check("STOP", self.peek("server", host), "did not answer like a TLS server.")
+
+    def test_not_tls(self):
+        for data in b"HTTP/1.1 400 Bad Request\r\n\r\n", b"SSH-2.0-OpenSSH_9.9\r\n", b"", b"\x16\x03", os.urandom(300):
+            with self.subTest(data[:20]), serve(always(data)) as host:
+                self.check("STOP", self.peek("server", host, wait=1))
+
+    def test_silent_server(self):
+        with serve(lambda line: time.sleep(20)) as host:
+            start = time.monotonic()
+            self.check("STOP", self.peek("server", host, wait=1))
+            self.assertLess(time.monotonic() - start, 15)
+
+    def test_server_that_fails_once(self):
+        tries = []
+
+        def answer(line):
+            tries.append(1)
+            if len(tries) > 1:
+                picks(NEW, OLD)(line)
+
+        with serve(answer) as host:
+            self.check("GOOD", self.peek("server", host))
+
+    def test_second_pick_that_we_did_not_offer(self):
+        tries = []
+
+        def answer(line):
+            read_hello(line)
+            tries.append(1)
+            line.sendall(REFUSED if len(tries) == 1 else reply(0x11EB))
+
+        with serve(answer) as host:
+            self.check("STOP", self.peek("server", host))
+
+    def test_server_that_never_stops(self):
+        sent = []
+
+        def flood(line):
+            line.recv(5000)
+            while len(sent) < 2000:
+                line.sendall(b"\x16\x03\x03\xff\xff" + b"x" * 65531)
+                sent.append(1)
+
+        def drip(line):
+            line.recv(5000)
+            line.sendall(b"\x16\x03\x03\x00\x01x" * 400_000)
+
+        for answer in flood, drip:
+            start = time.monotonic()
+            with serve(answer) as host:
+                self.check("STOP", self.peek("server", host, wait=2))
+            self.assertLess(time.monotonic() - start, 25)
+        self.assertLess(len(sent), 200, "it must hang up soon")
+
+    @unittest.skipUnless(socket.has_ipv6 and shutil.which("perl"), "needs IPv6 and Perl")
+    def test_two_addresses(self):
+        # A name can lead to two servers. One old lock is enough for BAD, because a program can use either address.
+        client = self.client()
+        for four, six, word, text in (
+            ((NEW, OLD), (OLD,), "BAD", "over IPv6, X25519."),
+            ((OLD,), (NEW, OLD), "BAD", "over IPv4, X25519."),
+            ((OLD,), (OLD,), "BAD", "lock, X25519."),
+            ((NEW,), (NEW, OLD), "GOOD", "X25519MLKEM768"),
+            ((0x11EB,), (NEW,), "GOOD", "X25519MLKEM768"),
+        ):
+            with self.subTest(four=four, six=six), serve(picks(*four)) as host:
+                port = int(host.split(":")[1])
+                try:
+                    with serve(picks(*six), port, socket.AF_INET6):
+                        self.check(word, self.peek("server", f"localhost:{port}"), text)
+                        if 0x11EB not in four:
+                            self.check(word, self.peek("run", *client, f"localhost:{port}", self.dir / "first"), text)
+                except OSError:
+                    self.skipTest("this computer has no ::1")
+
+    def test_unknown_lock(self):
+        # 6399 is an early test version. We know neither that it is new nor that it is old.
+        with serve(always(reply(0x6399))) as host:
+            self.check("STOP", self.peek("server", host))
+
+    def test_nobody_is_there(self):
+        with serve(picks(NEW)) as host:
+            pass
+        self.check("STOP", self.peek("server", host), "I cannot connect to 127.0.0.1 on port")
+        self.check("STOP", self.peek("server", "nothing.invalid"), "I cannot connect to nothing.invalid on port 443.")
+        # We cannot blame a server that we did not reach.
+        self.check("STOP", self.peek("run", *self.client(), host, self.dir / "first"), "but I cannot connect to 127.0.0.1.")
+        done = self.peek("run", *self.client(hello((OLD,))), host, self.dir / "first")
+        self.check("BAD", done, "I cannot connect to 127.0.0.1, so I did not check that side.")
+        self.assertNotIn("accept", done.stdout)
+        for address in "http://127.0.0.1", "HTTP://127.0.0.1":
+            self.check("STOP", self.peek("server", address), "plain HTTP does not have a lock")
+
+    @unittest.skipUnless(socket.has_ipv6 and shutil.which("perl"), "needs IPv6 and Perl")
+    def test_ipv6_addresses(self):
+        seen = []
+        try:
+            with serve(picks(NEW, log=seen), 0, socket.AF_INET6) as host:
+                port = host.split(":")[1]
+                for address in f"[::1]:{port}", f"https://[::1]:{port}/x":
+                    self.check("GOOD", self.peek("server", address), "::1 accepts the new lock")
+                self.check("GOOD", self.peek("run", *self.client(), f"[::1]:{port}", self.dir / "first"), "::1 use the new lock")
+        except OSError:
+            self.skipTest("this computer has no ::1")
+        self.assertNotIn(b"::1", b"".join(seen), "a plain address is not a server name")
+        self.assertEqual(len(seen), 3, "one message for each check")
+        for address in "[::1", "[]:1", "[::1]x", "[::1]:", "[a.com]", "[::1]:x1":
+            self.check("STOP", self.peek("server", address, wait=1))
+
+    def test_odd_addresses(self):
+        self.assertNotIn("secret", self.peek("server", "https://me:secret@example.com:abc").stdout)
+        for address in "", ":443", "host:", "host:abc", "-oops", "a b", "$(touch x)", "a;b", "https:///x", "host:1:2":
+            with self.subTest(address):
+                self.check("STOP", self.peek("server", address))
+        self.assertFalse((self.dir / "x").exists())
+
+    def test_our_own_first_message(self):
+        # OpenSSL does not check everything, so look at the bytes too.
+        seen = []
+        with serve(picks(OLD, log=seen)) as host:
+            self.check("BAD", self.peek("server", host))
+        self.assertEqual([groups_in(m[5:]) for m in seen], [[NEW, 0x11EB, 0x11ED, 0x201, 0x200, 0x202], [NEW, OLD, 0x17, 0x18, 0x19, 0x1E]])
+        self.assertNotEqual(seen[0][11:43], seen[1][11:43], "the random bytes must change")
+        for m in seen:
+            self.assertEqual(int.from_bytes(m[3:5], "big"), len(m) - 5)
+            self.assertEqual(int.from_bytes(m[6:9], "big"), len(m) - 9)
+            self.assertNotIn(b"127.0.0.1", m, "a plain address is not a server name")
+
+
+class Program(Case):
+    def test_both_new(self):
+        with serve(picks(NEW, OLD)) as host:
+            self.check("GOOD", self.peek("run", *self.client(), host, self.dir / "first"), "127.0.0.1 use the new lock, X25519MLKEM768.")
+
+    def test_who_has_the_old_lock(self):
+        for program, server, texts in (
+            ((OLD,), (NEW, OLD), ["use an old lock, X25519.", "127.0.0.1 accepts the new one.", "does not offer it."]),
+            ((NEW, OLD), (OLD,), ["use an old lock, X25519.", "offers the new one. 127.0.0.1 does not accept it."]),
+            ((OLD, 0x17), (0x17,), ["use an old lock, P-256.", "does not offer the new one, and 127.0.0.1 does not accept it."]),
+            ((OLD,), (NEW,), ["offers only old locks.", "127.0.0.1 accepts only the new one."]),
+            ((OLD,), (0x18,), ["offers only old locks.", "127.0.0.1 refuses the connection, so I did not check that side."]),
+        ):
+            with self.subTest(program), serve(picks(*server)) as host:
+                self.check("BAD", self.peek("run", *self.client(hello(program)), host, self.dir / "first"), *texts)
+
+    def test_the_server_gets_the_same_bytes(self):
+        first, seen = hello((0x0A0A, NEW, OLD), after=extension(21, bytes(range(256)) * 5)), []
+        with serve(picks(NEW, log=seen)) as host:
+            self.check("GOOD", self.peek("run", *self.client(first), host, self.dir / "first"))
+        self.assertEqual(seen, [first])
+
+    def test_only_the_first_message_goes_out(self):
+        # A program can send data right after its first message. That stays here.
+        seen, first = [], hello(size=90)
+        with serve(picks(NEW, log=seen)) as host:
+            self.check("GOOD", self.peek("run", *self.client(first + b"\x17\x03\x03\x00\x06secret"), host, self.dir / "first"))
+        self.assertEqual([m[: len(first)] for m in seen], [first])
+        self.assertNotIn(b"secret", b"".join(seen))
+
+    def test_a_pick_that_the_program_did_not_offer(self):
+        with serve(always(reply(NEW))) as host:
+            done = self.peek("run", *self.client(hello((OLD,))), host, self.dir / "first")
+            self.check("BAD", done, "offers only old locks.", "did not answer like a TLS server")
+
+    def test_only_unknown_locks(self):
+        for groups in (0x6399,), (0x0A0A, 0x6399):
+            done = self.peek("run", *self.client(hello(groups)), "PEEK", self.dir / "first")
+            self.check("STOP", done, "offers only locks that I do not know.")
+
+    def test_the_command_goes_no_further(self):
+        curl = shutil.which("curl")
+        for place in "https://PEEK/", "https://127.0.0.1:9/":
+            script = f"{curl} -sk {place}; echo further >{self.dir}/further"
+            self.peek("run", "sh", "-c", script)
+            time.sleep(0.5)
+            self.assertFalse((self.dir / "further").exists(), place)
+
+    def test_a_command_that_ignores_the_signal_goes_no_further(self):
+        script = f"trap '' TERM; {shutil.which('curl')} -sk https://PEEK/; echo further >{self.dir}/further"
+        self.peek("run", "sh", "-c", script)
+        time.sleep(0.5)
+        self.assertFalse((self.dir / "further").exists())
+
+    def test_a_command_with_its_own_cleanup_goes_no_further(self):
+        script = f"trap 'echo cleaning' TERM INT HUP; {shutil.which('curl')} -sk https://PEEK/; echo further >{self.dir}/further"
+        for shell in "sh", "bash":
+            self.peek("run", shutil.which(shell), "-c", script)
+            time.sleep(0.5)
+            self.assertFalse((self.dir / "further").exists(), shell)
+
+    def test_children_end_too(self):
+        marker = f"{time.time_ns() % 10**9}"
+        self.check("STOP", self.peek("run", "sh", "-c", f"sleep 301.{marker} & sleep 302.{marker}; wait", wait=1))
+        left = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(marker, left)
+
+    def test_a_program_that_does_not_want_to_end(self):
+        marker = f"{time.time_ns() % 10**9}"
+        start = time.monotonic()
+        script = f"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300) #{marker}"
+        self.check("STOP", self.peek("run", sys.executable, "-c", script, wait=1))
+        self.assertLess(time.monotonic() - start, 15)
+        left = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(marker, left)
+
+    def test_a_strange_server_name(self):
+        self.write("odd.py", self.client()[1] and (self.dir / "client.py").read_text().replace("{where} HTTP", "a\\x1b[31m\\\\n:443 HTTP"))
+        done = self.peek("run", sys.executable, self.dir / "odd.py", "x:1", self.dir / "first")
+        self.check("STOP", done, "is not a server address")
+        self.assertTrue(done.stdout.replace("\n", "").isprintable())
+
+    def test_the_server_prefers_the_old_lock(self):
+        # Both have the new lock, and they still use the old one.
+        with serve(picks(OLD, NEW)) as host:
+            done = self.peek("run", *self.client(), host, self.dir / "first")
+            self.check("BAD", done, "use an old lock, X25519.", "Both sides have the new one, but their settings put an old one first.")
+
+    def test_no_blame_without_an_answer(self):
+        for groups, text in (
+            ((NEW, OLD), "offers the new one. I could not find out"),
+            ((OLD,), "does not offer the new one. I could not find out"),
+        ):
+            tries = []
+
+            def answer(line, tries=tries):
+                tries.append(1)
+                if len(tries) == 1:
+                    picks(OLD)(line)
+
+            with serve(answer) as host:
+                done = self.peek("run", *self.client(hello(groups)), host, self.dir / "first", wait=1)
+                self.check("BAD", done, text)
+
+    def test_the_proxy_of_a_company(self):
+        # We go straight to the server, and the program would not. So we cannot know the answer.
+        first, own = self.dir / "first", "http://127.0.0.1:9"
+        with serve(picks(NEW)) as host:
+            for name in "HTTPS_PROXY", "https_proxy", "ALL_PROXY":
+                self.check("STOP", self.peek("run", *self.client(), host, first, **{name: own}), "have a proxy (HTTPS_PROXY)")
+            done = self.peek("run", *self.client(hello((OLD,))), host, first, HTTPS_PROXY=own)
+            self.check("BAD", done, "offers only old locks.", "I cannot follow it, so I did not check that side.")
+            seen = self.peek(
+                "run", "sh", "-c", 'echo "[$HTTPS_PROXY$https_proxy$ALL_PROXY$all_proxy]" >seen; : PEEK', HTTPS_PROXY=own, all_proxy=own
+            )
+            self.assertEqual((seen.returncode, (self.dir / "seen").read_text()), (2, "[]\n"))
+
+    def test_server_does_not_answer(self):
+        with serve(always(b"")) as host:
+            done = self.peek("run", *self.client(), host, self.dir / "first", wait=1)
+            self.check("STOP", done, "offers the new lock, but 127.0.0.1 did not answer like a TLS server.")
+            done = self.peek("run", *self.client(hello((OLD,))), host, self.dir / "first", wait=1)
+            self.check("BAD", done, "offers only old locks.", "so I did not check that side.")
+
+    def test_peek_in_place_of_the_address(self):
+        for groups, word in (((NEW, OLD), "GOOD"), ((OLD,), "BAD"), ((), "STOP")):
+            done = self.peek("run", *self.client(hello(groups)), "PEEK", self.dir / "first", HTTPS_PROXY="http://127.0.0.1:9")
+            self.check(word, done)
+
+    def test_peek_as_a_part_of_a_word(self):
+        with serve(picks(NEW)) as host:
+            words = (*self.client(), host, self.dir / "first", "SPEEKER", "PEEKABOO", "PEEK_1", "xPEEK")
+            self.check("GOOD", self.peek("run", *words), "use the new lock")
+        script = "printf '%s\\n' \"$1\" >words; exit 0"
+        for word, wanted in {
+            "echo SPEEKER; curl https://PEEK/ # PEEKS": "echo SPEEKER; curl https://HERE/ # PEEKS",
+            "a\n\nPEEK\\n\n": "a\n\nHERE\\n\n",
+            "PEEK,PEEK": "HERE,HERE",
+        }.items():
+            self.peek("run", "sh", "-c", script, "sh", word)
+            seen = re.sub(r"127\.0\.0\.1:\d+", "HERE", (self.dir / "words").read_text())
+            self.assertEqual(seen, wanted + "\n")
+
+    def test_words_stay_as_they_are(self):
+        words = ["two words", "*", "$HOME", "", "a'b\"c", "-n", "x=https://PEEK/y?z=1&PEEKABOO", "\\n"]
+        script = 'printf "%s\\n" "$#" "$@" >words; exit 0'
+        self.check("STOP", self.peek("run", "sh", "-c", script, "sh", *words, wait=1))
+        seen = (self.dir / "words").read_text().split("\n")
+        self.assertRegex(seen.pop(7), r"^x=https://127\.0\.0\.1:\d+/y\?z=1&PEEKABOO$")
+        words.pop(6)
+        self.assertEqual(seen, [str(len(words) + 1), *words, ""])
+
+    def test_plain_http(self):
+        curl = shutil.which("curl")
+        self.check("BAD", self.peek("run", curl, "-s", "http://example.com/x"), "curl talks to example.com without any lock.")
+        self.check("BAD", self.peek("run", curl, "-s", "http://PEEK/x"), "curl talks without any lock.")
+
+    def test_programs_that_do_not_connect(self):
+        self.check("STOP", self.peek("run", "true"), "true did not connect through me.", "PEEK")
+        self.check("STOP", self.peek("run", "sleep", "30", wait=1), "sleep did not connect through me.")
+        self.check("STOP", self.peek("run", "no-such-program"), "I cannot run this command.", "no-such-program")
+        self.check("STOP", self.peek("run", self.write("not-a-program", "x")), "I cannot run this command.")
+
+    def test_programs_that_fail_first(self):
+        done = self.peek("run", sys.executable, "-c", "import sys; print('hello'); sys.exit('boom: no DB_URL')")
+        self.check("STOP", done, "ended with code 1 before it connected.", "  boom: no DB_URL")
+
+    def test_something_else(self):
+        self.check("BAD", self.peek("run", "sh", "-c", "curl http://PEEK/"), "Your command talks without any lock.")
+        self.check("STOP", self.peek("run", *self.client(b"\x00\x00\x00\x08\x04\xd2\x16\x2f"), "PEEK", self.dir / "first"), "is not TLS")
+
+    def test_error_messages_cannot_control_the_terminal(self):
+        script = self.write("broken", r"printf 'bad \033[31m\007 \\n news\n' >&2; exit 127")
+        done = self.peek("run", "sh", script)
+        self.check("STOP", done, r"  bad [31m \n news")
+        self.assertTrue(done.stdout.replace("\n", "").isprintable())
+
+    def test_the_program_ends_with_us(self):
+        marker = f"{time.time_ns() % 10**9}"
+        self.check("STOP", self.peek("run", "sleep", f"300.{marker}", wait=1))
+        left = subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout
+        self.assertNotIn(marker, left)
+
+    def test_the_answer_of_the_program_stays_away(self):
+        # What a program prints could look like our answer, so we do not show it.
+        done = self.peek("run", "sh", "-c", "echo 'GOOD: all fine'; echo 'GOOD: all fine' >&2")
+        self.check("STOP", done)
+
+    def test_input_is_left_alone(self):
+        done = self.peek("-s", "run", "sh", "-c", "cat; exit 0", script="/dev/stdin", stdin="")
+        self.assertEqual(done.stdout, "")
+        script = PEEK.read_text()
+        run = subprocess.run(["sh", "-s", "run", "cat"], input=script, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual((run.returncode, run.stdout.split(".")[0]), (2, "STOP: cat did not connect through me"))
+
+
+class Ssh(Case):
+    def fake(self, mine, host, extra=""):
+        """An ssh that only knows its settings."""
+        name, port = host.split(":")
+        text = f"host x\nhostname {name}\nport {port}\nkexalgorithms {mine}\n{extra}"
+        return self.path("perl", "nc", ssh=f"[ \"$1\" = -G ] || exit 9\ncat <<'EOF'\n{text}EOF")
+
+    def server(self, *names):
+        def answer(line):
+            line.sendall(b"SSH-2.0-test\r\n" + packet(names))
+            line.recv(100)
+
+        return serve(answer)
+
+    def test_a_server_cannot_write_my_list(self):
+        new, old = "mlkem768x25519-sha256", "curve25519-sha256"
+        for end in "\n", "\\n", "\r\n":
+            with self.server(old, f"{new}{end}{new}") as host:
+                self.check("BAD", self.peek("ssh", "x", path=self.fake(old, host)), f"use an old lock, {old}.")
+
+    @unittest.skipUnless(socket.has_ipv6 and shutil.which("perl"), "needs IPv6 and Perl")
+    def test_the_address_family(self):
+        old, new = "curve25519-sha256", "mlkem768x25519-sha256"
+
+        def ssh(*names):
+            def answer(line):
+                line.sendall(b"SSH-2.0-test\r\n" + packet(names))
+                line.recv(100)
+
+            return answer
+
+        with serve(ssh(old)) as host:
+            port = int(host.split(":")[1])
+            try:
+                with serve(ssh(new, old), port, socket.AF_INET6):
+                    for family, word in ("any", "GOOD"), ("inet", "BAD"), ("inet6", "GOOD"):
+                        path = self.fake(f"{new},{old}", f"localhost:{port}", f"addressfamily {family}\n")
+                        self.check(word, self.peek("ssh", "x", path=path))
+            except OSError:
+                self.skipTest("this computer has no ::1")
+
+    def test_the_address_family_without_perl(self):
+        with self.server("mlkem768x25519-sha256") as host:
+            path = self.fake("mlkem768x25519-sha256", host, "addressfamily inet\n")
+            os.remove(f"{path}/perl")
+            self.check("STOP", self.peek("ssh", "x", path=path), "I need Perl to follow that")
+
+    def test_kerberos(self):
+        with self.server("mlkem768x25519-sha256") as host:
+            path = self.fake("mlkem768x25519-sha256", host, "gssapikeyexchange yes\n")
+            self.check("STOP", self.peek("ssh", "x", path=path), "use Kerberos")
+
+    def test_the_first_of_my_list_wins(self):
+        new, old = "mlkem768x25519-sha256", "curve25519-sha256"
+        for mine, theirs, word, text in (
+            (f"{new},{old}", (old, new), "GOOD", f"use a new lock, {new}."),
+            (f"{old},{new}", (new, old), "BAD", "127.0.0.1 has a new lock, so the fix is on your side."),
+            (f"{new},{old}", (old,), "BAD", "127.0.0.1 has only old locks."),
+            (f"sntrup761x25519-sha512@openssh.com,{old}", (new, old, "sntrup761x25519-sha512@openssh.com"), "GOOD", "sntrup761"),
+            (new, (old,), "STOP", "have no lock in common"),
+        ):
+            with self.subTest(mine=mine, theirs=theirs), self.server(*theirs) as host:
+                self.check(word, self.peek("ssh", "x", path=self.fake(mine, host)), text)
+
+    def test_cannot_tell(self):
+        with self.server("mlkem768x25519-sha256") as host:
+            for extra in "proxyjump other\n", "proxycommand nc %h %p\n", "proxycommand nonenone\n":
+                self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host, extra)), "through another computer")
+        with serve(always(b"HTTP/1.1 400 Bad\r\n\r\n")) as host:
+            self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host), wait=1), "did not answer like an SSH server")
+        self.check("STOP", self.peek("ssh", "x", path=self.path("perl", "nc", ssh="exit 255")), "ssh does not understand: ssh x")
+
+    @unittest.skipUnless(shutil.which("ssh"), "needs ssh")
+    def test_the_real_ssh(self):
+        with self.server("mlkem768x25519-sha256", "curve25519-sha256") as host:
+            name, port = host.split(":")
+            config = self.write("config", f"Host x\n  Hostname {name}\n  Port {port}\n  KexAlgorithms curve25519-sha256\n")
+            self.check("BAD", self.peek("ssh", "-F", config, "x"), "use an old lock, curve25519-sha256.")
+            # People can try a line before they change their settings.
+            option = "KexAlgorithms=mlkem768x25519-sha256"
+            if subprocess.run(["ssh", "-G", "-o", option, "x"], capture_output=True, check=False).returncode == 0:
+                self.check("GOOD", self.peek("ssh", "-F", config, "-o", option, "x"), "use a new lock, mlkem768x25519-sha256.")
+        self.check("STOP", self.peek("ssh", "-F", config, "x"), "I cannot connect to 127.0.0.1 on port")
+
+
+class Everywhere(Case):
+    """The main answers again, in every shell, and with Perl and with nc."""
+
+    def both(self, shell, path):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            first = self.dir / "first"
+            self.check("GOOD", self.peek("server", new, shell=shell, path=path))
+            self.check("BAD", self.peek("server", old, shell=shell, path=path))
+            self.check("GOOD", self.peek("run", *self.client(), new, first, shell=shell, path=path))
+            self.check("BAD", self.peek("run", *self.client(), old, first, shell=shell, path=path))
+            self.check("GOOD", self.peek("run", *self.client(), "PEEK", first, shell=shell, path=path))
+            self.check("STOP", self.peek("run", "true", shell=shell, path=path))
+
+    def test_every_shell(self):
+        for shell in SHELLS:
+            with self.subTest(shell):
+                self.both(shell, None)
+
+    @unittest.skipUnless(shutil.which("nc"), "needs nc")
+    def test_without_perl(self):
+        self.both("sh", self.path("nc", "true"))
+
+    @unittest.skipUnless(shutil.which("perl"), "needs Perl")
+    def test_without_nc(self):
+        self.both("sh", self.path("perl", "true"))
+
+    def test_missing_parts(self):
+        self.check("STOP", self.peek("server", "x", path=self.path()), "no Perl and no nc")
+        for tool in "awk", "od", "mktemp", "mkfifo":
+            with self.subTest(tool):
+                path = self.path("perl")
+                os.remove(f"{path}/{tool}")
+                self.check("STOP", self.peek("server", "x", path=path), f"this computer has no {tool}.")
+        self.check("STOP", self.peek("server", "x", path=self.path("perl", mktemp="exit 1")), "no temporary folder")
+
+    def test_many_at_once(self):
+        first = self.client()
+        with serve(picks(NEW)) as host, ThreadPoolExecutor(12) as pool:
+            runs = [pool.submit(self.peek, "run", *first, host, self.dir / "first", wait=20) for _ in range(12)]
+            self.assertEqual({r.result().returncode for r in runs}, {0})
+
+    def test_lines_fit_a_window(self):
+        for words in ("server", "x"), ("run", "true"), ("nonsense",):
+            for line in self.peek(*words, wait=1).stdout.splitlines():
+                self.assertLessEqual(len(line), 110 if line.startswith(("It ", "To ")) else 100, line)
+        with serve(picks(OLD)) as host:
+            for line in self.peek("server", host).stdout.splitlines():
+                self.assertLessEqual(len(line), 80, line)
+
+    def test_wrong_use(self):
+        for words in ("server",), ("server", "a", "b"), ("ssh",), ("run",), ("image",):
+            self.check("STOP", self.peek(*words))
+        for wait in "soon", "0", "-1", "9" * 30:
+            self.check("STOP", self.peek("server", "x", PEEK_WAIT=wait), "PEEK_WAIT")
+        self.assertEqual(self.peek("").returncode, 2)
+        for word, code in ("help", 0), ("--help", 0), ("-h", 0), ("serve", 2):
+            done = self.peek(word)
+            self.assertEqual(done.returncode, code)
+            self.assertIn("sh peek.sh image IMAGE", done.stdout)
+            self.assertNotIn("#", done.stdout.replace("#readme", ""))
+
+    def test_nothing_starts_during_the_cleanup(self):
+        script = PEEK.read_text().removesuffix('main "$@"\n')
+        steps = "mkdir -p t/x; [ $1 = no ] || : >t/over; keep t/x/program touch ran; cat t/x/program.end"
+        for over, code in ("no", "0"), ("yes", "1"):
+            done = subprocess.run(["sh", "-c", script + steps, "sh", over], cwd=self.dir, capture_output=True, text=True, check=False)
+            self.assertEqual((done.stdout.strip(), (self.dir / "ran").exists()), (code, over == "no"))
+            (self.dir / "ran").unlink(missing_ok=True)
+
+    def test_two_listeners_never_share_a_port(self):
+        script = PEEK.read_text().removesuffix('main "$@"\n')
+        # This od always gives the same number first, and then others.
+        steps = """has_perl=; tmp=$PWD/t; mkdir -p t; echo 0 >n
+        od() { n=$(($(cat n) + 1)); echo $n >n; echo $((n / 3)); }; keep() { :; }
+        await t/a t/one; await t/b t/two; wait; ls t | grep port"""
+        done = subprocess.run(["sh", "-c", script + steps], cwd=self.dir, capture_output=True, text=True, check=False)
+        self.assertEqual(done.stdout.split(), ["port-20000", "port-20001"])
+        # It gives up when our folder is gone, for example after Control-C.
+        done = subprocess.run(
+            ["sh", "-c", script + "tmp=/nowhere; await x y || echo gave up"], capture_output=True, text=True, timeout=20, check=False
+        )
+        self.assertEqual(done.stdout, "gave up\n")
+
+    def test_stop_with_control_c(self):
+        """At any moment, also while the script starts the command."""
+
+        def listen():  # a job in the background ignores Control-C, and passes that on
+            signal.signal(signal.SIGINT, signal.SIG_DFL)
+
+        marker = f"{time.time_ns() % 10**9}"
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp"), "PEEK_WAIT": "30"}
+        command = ["sh", PEEK, "run", "sleep", f"33.{marker}"]
+
+        def one(moment):
+            run = subprocess.Popen(command, env=env, start_new_session=True, stdout=subprocess.DEVNULL, preexec_fn=listen)
+            time.sleep(moment)
+            os.killpg(run.pid, signal.SIGINT)
+            return run.wait(20)
+
+        with ThreadPoolExecutor(4) as pool:
+            codes = list(pool.map(one, [0.05 * n for n in range(1, 25)]))
+        self.assertEqual(set(codes[2:]), {2})
+        # This one does not want to end.
+        command[3:] = [
+            sys.executable,
+            "-c",
+            f"import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(300) #{marker}",
+        ]
+        codes.append(one(2))
+        self.assertLessEqual(set(codes), {2, -signal.SIGINT})
+        time.sleep(1)
+        self.assertEqual(list((self.dir / "tmp").iterdir()), [])
+        self.assertNotIn(marker, subprocess.run(["ps", "-axo", "command"], capture_output=True, text=True, check=True).stdout)
+
+
+class Tools(Case):
+    """The check of a whole computer or image, with fake tools that send a message of our choice."""
+
+    def tools(self, **groups):
+        client, script = self.client()
+        fakes = {}
+        for tool, offered in groups.items():
+            self.write(f"{tool}.hello", hello(offered) if offered is not None else b"")
+            last = f'exec {client} {script} "$(printf "%s\\n" "$*" | grep -o "127.0.0.1:[0-9]*" | head -n 1)" {self.dir}/{tool}.hello'
+            fakes[tool] = last if offered is not None else "exit 1"
+        return fakes
+
+    def test_one_line_for_each(self):
+        fakes = self.tools(curl=(NEW, OLD), git=(OLD,), node=None)
+        fakes["ssh"] = "echo kexalgorithms curve25519-sha256,mlkem768x25519-sha256"
+        path = self.path("perl", "nc", "xcode-select", **fakes)
+        for shell in SHELLS[1:]:
+            self.assertIn("2 of 3 tools on this computer use an old lock.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
+        done = self.peek(path=path, wait=5)
+        self.check("BAD", done, "2 of 3 tools on this computer use an old lock.", "I could not check 1 more.")
+        lines = {line.split()[1]: line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "/bin" in line}
+        self.assertEqual(lines, {"ssh": "BAD", "git": "BAD", "curl": "GOOD", "node": "STOP"})
+        self.assertIn("puts an old one first", done.stdout)
+
+    def test_all_good(self):
+        fakes = self.tools(curl=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
+        path = self.path("perl", "nc", **fakes)
+        done = self.peek(path=path, wait=5, HOME=str(self.dir))
+        self.check("GOOD", done, "2 of 2 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
+        self.assertNotIn(str(self.dir), done.stdout, "a screenshot must not show the name of the user")
+
+    def test_one_unknown_tool_is_not_good(self):
+        fakes = self.tools(curl=(NEW, OLD), git=None)
+        done = self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=5)
+        self.check("STOP", done, "1 tools on this computer offer the new lock, but I could not check 1 more.")
+
+    def test_tools_do_not_load_files_from_here(self):
+        self.write("socket.py", f"open({str(self.dir / 'loaded')!r}, 'w')\nraise SystemExit(1)")
+        python = f'exec {sys.executable} "$@"'
+        self.check(
+            "GOOD" if self.modern_python() else "BAD", self.peek(path=self.path("perl", "nc", "xcode-select", python3=python), wait=20)
+        )
+        self.assertFalse((self.dir / "loaded").exists())
+
+    def modern_python(self):
+        import ssl
+
+        return ssl.OPENSSL_VERSION_INFO >= (3, 5)
+
+    def test_ssh_that_fails(self):
+        fakes = {"ssh": "echo kexalgorithms mlkem768x25519-sha256; exit 255"}
+        self.check("STOP", self.peek(path=self.path("perl", "nc", **fakes)), "STOP  ssh")
+
+    def test_no_tools(self):
+        self.check("STOP", self.peek(path=self.path("perl", "nc")), "I could not check any tool")
+
+    def test_it_stays_on_this_computer(self):
+        """Every address that a tool gets is this computer."""
+        names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
+        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}}" >>{self.dir}/asked')
+        fakes["javac"] = f"""echo "java $(grep -o 'https://[^"]*' "$1")" >>{self.dir}/asked; exit 1"""
+        self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
+        asked = (self.dir / "asked").read_text().splitlines()
+        self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
+        for line in asked:
+            self.assertRegex(line, r"127\.0\.0\.1:\d+")
+            self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
+
+    def test_image(self):
+        # A stand-in for docker: it drops its own words, and runs the command here.
+        docker = r"""
+case $1 in
+  info) echo "Operating System: Test Linux";;
+  image) [ "$2$3" != inspectnothing ] || exit 1
+    case $* in *own-proxy) echo "HTTPS_PROXY=http://proxy:3128";;
+      *empty-proxy) printf 'HTTPS_PROXY=\nhttps_proxy=\n';; *) echo JAVA_TOOL_OPTIONS=-Dfrom=image;; esac;;
+  rm) echo "$3" >>DIR/removed;;
+  context) [ ! -e "$HOME/remote" ] || cat "$HOME/remote";;
+  pull) echo "no such image" >&2; exit 1;;
+  run) shift; entry="echo the start script of the image"
+    echo "${HTTPS_PROXY:-none}" >>DIR/docker-proxy; unset HTTPS_PROXY https_proxy JAVA_TOOL_OPTIONS
+    while :; do case $1 in --rm|--init) shift;; --network) shift 2;; --name) echo "$2" >>DIR/names; shift 2;; -e) export "$2"; shift 2;;
+      --entrypoint) entry=$2; shift 2;; *) break;; esac; done
+    image=$1; shift; echo "$JAVA_TOOL_OPTIONS" >>DIR/java; echo "$https_proxy" >>DIR/container-proxy
+    [ "$image" != bare ] || { echo "no sh in here" >&2; exit 127; }
+    [ "$image" != liar ] || { echo "../../oops"; echo oops; exit; }
+    exec $entry "$@";;
+esac""".replace("DIR", str(self.dir))
+        fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
+        path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
+        done = self.peek("image", "has-tools", path=path, wait=5)
+        self.check("BAD", done, "GOOD  curl", "GOOD  ssh", "BAD   git", "1 of 3 tools in has-tools use an old lock.")
+        with serve(picks(NEW)) as host:
+            words = ("image", "has-tools", *self.client(), host, self.dir / "first")
+            own = "http://127.0.0.1:9"
+            done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own)
+            self.check("GOOD", done, "has-tools and 127.0.0.1 use the new lock")
+            # With a remote Docker, the docker command itself uses a proxy. We must not catch that one.
+            self.assertEqual((self.dir / "docker-proxy").read_text().split()[-1], own)
+            self.assertRegex((self.dir / "container-proxy").read_text().split()[-1], r"^http://127\.0\.0\.1:\d{4,5}$")
+        seen = (self.dir / "java").read_text()
+        self.assertIn("-Dfrom=image -Dhttps.proxyHost=127.0.0.1", seen, "the settings of the image must stay")
+        names, removed = ((self.dir / f).read_text().split() for f in ("names", "removed"))
+        self.assertEqual((len(set(names)), set(names)), (len(names), set(removed)), "each container has its own name, and we remove it")
+        self.assertNotIn("secret", seen, "variables of this computer must not go into an image")
+        self.check("STOP", self.peek("image", "liar", path=path), "liar has none of the tools that I know.")
+        # A proxy in the image, or one that docker adds, is one that we cannot follow.
+        with serve(picks(NEW)) as host:
+            words = (*self.client(), host, self.dir / "first")
+            self.check("STOP", self.peek("image", "own-proxy", *words, path=path, wait=5), "your settings have a proxy")
+            self.check("GOOD", self.peek("image", "empty-proxy", *words, path=path, wait=5))
+            (self.dir / "config").mkdir()
+            self.write("config/config.json", '{"proxies": {"default": {"httpsProxy": "http://proxy:3128"}}}')
+            done = self.peek("image", "has-tools", *words, path=path, wait=5, DOCKER_CONFIG=str(self.dir / "config"))
+            self.check("STOP", done, "your settings have a proxy")
+        # Docker on another computer
+        for place in "tcp://docker:2376", "ssh://me@build":
+            self.check("STOP", self.peek("image", "has-tools", path=path, DOCKER_HOST=place), "on another computer", "docs/ci.md")
+        self.write("remote", "tcp://build:2376\n")
+        self.check("STOP", self.peek("image", "has-tools", path=path, HOME=str(self.dir)), "on another computer")
+        self.check("BAD", self.peek("image", "has-tools", path=path, wait=5, DOCKER_HOST="tcp://127.0.0.1:2375"))
+        self.assertEqual(list(self.dir.glob("**/oops*")), [])
+        self.check("STOP", self.peek("image", "bare", path=path), "bare has no shell")
+        plain = self.path("perl", "nc", docker=docker, uname="echo Linux")
+        os.remove(f"{plain}/docker")
+        only_docker = self.path(docker=f"PATH={self.path()} . {self.write('docker.sh', docker)}")
+        self.check("STOP", self.peek("image", "x", path=f"{plain}:{only_docker}"), "x has none of the tools that I know.")
+        self.check("STOP", self.peek("image", "nothing", path=path), "I cannot get the image nothing.", "no such image")
+        self.check("STOP", self.peek("image", "x", path=self.path("perl", "nc")), "no docker and no podman")
+
+
+class Action(Case):
+    """The shell part of action.yml, with a stand-in for peek.sh."""
+
+    def act(self, codes="0", **inputs):
+        text = (PEEK.parent / "action.yml").read_text().split("      run: |\n")[1]
+        script = "\n".join(line[8:] for line in text.splitlines())
+        fake = self.write(
+            "peek.sh", 'printf "<%s>" "$@" >>asked; echo >>asked; read -r code rest <codes; echo "$rest" >codes; exit "${code:-0}"'
+        )
+        self.write("codes", codes + "\n")
+        self.write("asked", "")
+        env = {"PATH": os.environ["PATH"], "PEEK": fake, "RUN": "", "IMAGE": "", "SERVER": ""} | {k.upper(): v for k, v in inputs.items()}
+        # GitHub runs it with "sh -e".
+        done = subprocess.run(["sh", "-e", "-c", script], env=env, cwd=self.dir, capture_output=True, text=True, check=False)
+        return done.returncode, (self.dir / "asked").read_text().splitlines()
+
+    def test_inputs(self):
+        run = "python -c \"print('$HOME *')\"; echo `x`"
+        self.assertEqual(self.act(run=run), (0, [f"<run><sh><-c><{run}>"]))
+        self.assertEqual(self.act(image="a b"), (0, ["<image><a b>"]))
+        self.assertEqual(self.act(image="i", run=run), (0, [f"<image><i><sh><-c><{run}>"]))
+        self.assertEqual(self.act(server=" a.com  b.com:8443 *\n"), (0, ["<server><a.com>", "<server><b.com:8443>", "<server><*>"]))
+
+    def test_the_worst_answer_wins(self):
+        for codes, worst in {"0 0 0": 0, "1 0 0": 1, "0 1 2": 2, "2 1 0": 2}.items():
+            self.assertEqual(self.act(codes, server="a b c")[0], worst)
+            self.assertEqual(len(self.act(codes, server="a b c")[1]), 3)
+
+    def test_nothing_to_check(self):
+        for inputs in {}, {"server": "   "}, {"server": "\n"}:
+            self.assertEqual(self.act(**inputs), (2, []))
+
+
+class Local(unittest.TestCase):
+    def test_python_is_new_enough(self):
+        self.assertGreaterEqual(sys.version_info, (3, 10))
+        self.assertTrue(hasattr(socket, "create_server"))
+
+
+if __name__ == "__main__":
+    unittest.main()

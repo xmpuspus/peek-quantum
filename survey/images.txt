@@ -1,0 +1,47 @@
+# The official images of seven languages on Docker Hub: each version that Docker lists on 22 December 2026,
+# on Debian 12 (bookworm) and Debian 13 (trixie). The Java images use Ubuntu. Source:
+# https://github.com/docker-library/official-images/tree/9f24735100/library
+python:3.11-slim-bookworm
+python:3.11-slim-trixie
+python:3.12-slim-bookworm
+python:3.12-slim-trixie
+python:3.13-slim-bookworm
+python:3.13-slim-trixie
+python:3.14-slim-bookworm
+python:3.14-slim-trixie
+python:3.15-slim-bookworm
+python:3.15-slim-trixie
+node:22-bookworm-slim
+node:22-trixie-slim
+node:24-bookworm-slim
+node:24-trixie-slim
+node:26-bookworm-slim
+node:26-trixie-slim
+ruby:3.3-slim-bookworm
+ruby:3.3-slim-trixie
+ruby:3.4-slim-bookworm
+ruby:3.4-slim-trixie
+ruby:4.0-slim-bookworm
+ruby:4.0-slim-trixie
+php:8.2-cli-bookworm
+php:8.2-cli-trixie
+php:8.3-cli-bookworm
+php:8.3-cli-trixie
+php:8.4-cli-bookworm
+php:8.4-cli-trixie
+php:8.5-cli-bookworm
+php:8.5-cli-trixie
+php:8.6-cli-bookworm
+php:8.6-cli-trixie
+golang:1.26-bookworm
+golang:1.26-trixie
+golang:1.27-bookworm
+golang:1.27-trixie
+eclipse-temurin:8-jdk
+eclipse-temurin:11-jdk
+eclipse-temurin:17-jdk
+eclipse-temurin:21-jdk
+eclipse-temurin:25-jdk
+eclipse-temurin:27-jdk
+rust:1-slim-bookworm
+rust:1-slim-trixie
