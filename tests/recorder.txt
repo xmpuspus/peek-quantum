@@ -1,14 +1,14 @@
-Checked on 24 December 2026. SHA-256 of peek.sh: 14e16971e26e6f31
+Checked on 24 December 2026. SHA-256 of peek.sh: 806b1e3248e50e21
 
  Same  Only all  Only recorder       Warned  Answer  Command
     3         0              0            0  BAD     pip install, Debian 12
     3         0              0            0  GOOD    pip install, Debian 13
-    3         0              0            0  BAD     uv pip install
+    4         0              0            0  BAD     uv pip install
    15         0              0            0  BAD     npm install, Node.js 20
    15         0              0            0  GOOD    npm install, Node.js 22
     2         0              0            0  GOOD    npx prettier
    33         0              0            0  GOOD    pnpm add
-   34         0              0            0  BAD     next build
+   36         0              0            0  BAD     next build
     2         0              0            0  BAD     git clone
    39         0              0            0  BAD     apt-get, curl and wget
     2         0              0            0  GOOD    cargo fetch
@@ -16,9 +16,9 @@ Checked on 24 December 2026. SHA-256 of peek.sh: 14e16971e26e6f31
     1         0              0            0  BAD     gem install
     0         0              5            1  STOP    mvn, which ignores the proxy
     4         0              1            1  BAD     five tools, one ignores the proxy
-   11         0              0            1  STOP    claude, an AI agent
+   12         0              0            0  STOP    claude, an AI agent
    20         0              0            0  BAD     codex, an AI agent
-    8         0              0            2  BAD     copilot, an AI agent
+   10         0              0            1  BAD     copilot, an AI agent
     2         0              0            0  STOP    gemini, an AI agent
     0         0              0            2  STOP    opencode, an AI agent
-  200         0              6            7          in total. Of the same ones, 38 are plain HTTP
+  206         0              6            5          in total. Of the same ones, 38 are plain HTTP

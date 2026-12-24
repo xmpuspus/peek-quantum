@@ -813,6 +813,37 @@ else:
             # These belong to root on a Mac, but they do not connect to a server.
             self.check("GOOD", self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; ps -A >/dev/null; sleep 0.2"))
 
+    def test_a_program_that_starts_does_not_hide(self):
+        # Linux closes /proc/PID/fd while a program starts, also for its own user. A copy of that folder makes this moment last.
+        if not os.getuid():
+            self.skipTest("root can open every folder")
+        proc = self.dir / "proc"
+        fd = proc / "7/fd"
+        fd.mkdir(parents=True)
+        (fd / "0").symlink_to("/dev/null")
+        self.addCleanup(lambda: (proc / "8/fd").chmod(0o755))
+        (proc / "self").mkdir()
+        (proc / "self/stat").touch()
+        text = PEEK.read_text()
+        code = text[text.index("  sub closed {") : text.index("  my $looks = 0;")].replace("/proc", str(proc))
+        wait = "select undef, undef, undef, 0.001 if $look > 100"
+        owner = f'(stat "{proc}/$pid")[4]'
+        for part in wait, owner:
+            self.assertIn(part, code)
+        opens, ends = (code.replace(wait, f"{step} if $look > 100") for step in (f'chmod 0755, "{fd}"', f'rename "{proc}/7", "{proc}/8"'))
+        for steps, user, want in (
+            (opens, "$>", "open"),
+            (code, "$>", "hidden"),
+            (opens, "$> + 1", "hidden"),
+            (opens.replace(owner, "$> + 1"), "$>", "hidden"),  # sudo has another user right after its start
+            (ends, "$>", "hidden"),
+            (code, "$>", "open"),  # it was gone before our first look
+        ):
+            if fd.exists():
+                fd.chmod(0)
+            steps += f'print hidden(7, {user}, "S", "a program") ? "hidden" : "open"'
+            self.assertEqual(subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True).stdout, want)
+
     def test_without_input(self):
         # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.
         done = subprocess.run(["sh", "-c", 'sh "$0" all true <&-', PEEK], capture_output=True, text=True, check=False)

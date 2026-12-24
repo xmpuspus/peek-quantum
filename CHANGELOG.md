@@ -3,6 +3,7 @@
 ## 0.3.1
 
 - On many company computers, `git`, `curl`, `wget` or `kubectl` has a proxy in its own settings. The check of the tools, on this computer and in an image, works there now. Before, the tool asked that proxy, and the answer was STOP.
+- On Linux, `all` sometimes said STOP by mistake, if it looked at a program in the moment of its start. Now it looks again.
 
 ## 0.3.0
 
