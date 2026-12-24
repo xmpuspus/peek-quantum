@@ -105,6 +105,7 @@ class Mcp(Case):
             ("check_servers", {"servers": ["-h"]}),
             ("check_ssh", {"server": f"-oProxyCommand=touch {ran}"}),
             ("check_ssh", {"server": "a.com\n-v"}),
+            ("check_ssh", {"server": "a.com:22"}),  # the script takes a port only as "-p 22"
             ("check_ssh", {}),
         ):
             with self.subTest(arguments):
@@ -121,8 +122,10 @@ class Mcp(Case):
             {"id": 1, "method": "nothing"},
             {"id": 2, "method": "tools/call", "params": {"name": "run"}},
             {"id": 3},
+            {"id": 4, "method": ["tools/list"]},
+            {"method": "notifications/cancelled"},
         )
-        self.assertEqual([a["error"]["code"] for a in answers], [-32700, -32600, -32600, -32601, -32602])
+        self.assertEqual([a["error"]["code"] for a in answers], [-32700, -32600, -32600, -32601, -32602, -32600, -32600])
 
     @unittest.skipUnless(shutil.which("zip"), "needs zip")
     def test_the_bundle_has_four_files(self):
@@ -132,6 +135,10 @@ class Mcp(Case):
             found = {name: bundle.read(name) for name in bundle.namelist()}
         files = [PEEK, ROOT / "LICENSE", SERVER, ROOT / "mcp/manifest.json"]
         self.assertEqual(found, {path.name: path.read_bytes() for path in files})
+        # A wrong name must not delete a file.
+        self.write("notes.txt", "keep")
+        done = subprocess.run(["sh", ROOT / "mcp/pack.sh", "notes.txt"], check=False, capture_output=True, cwd=self.dir)
+        self.assertEqual((done.returncode, (self.dir / "notes.txt").read_text()), (2, "keep"))
 
     def test_the_bundle_says_the_same(self):
         manifest = json.loads((ROOT / "mcp/manifest.json").read_text())

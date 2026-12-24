@@ -27,8 +27,8 @@ Tell us the command, the answer and your system. If you can, also say what `open
 ## Make a release
 
 1. Change the version in `peek.sh`, `CHANGELOG.md`, `mcp/`, `skills/` and each `peek-quantum@v` in the documents. A test finds the ones that you forget.
-2. Run `sh mcp/pack.sh`. It writes `peek-quantum.mcpb`, the file for Claude Desktop.
-3. Make the release with both files, `peek.sh` and `peek-quantum.mcpb`. GitHub locks it, so you cannot add a file later.
+2. After the merge, take a clean copy of `main` and run `sh mcp/pack.sh` there. It writes `peek-quantum.mcpb`, the file for Claude Desktop.
+3. Make the release `vX.Y.Z` with both files, `peek.sh` and `peek-quantum.mcpb`. GitHub locks it, so you cannot add a file later.
 
 After that, a job puts the new version into the MCP registry.
 

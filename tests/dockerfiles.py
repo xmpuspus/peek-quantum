@@ -10,6 +10,7 @@ import concurrent.futures
 import json
 import pathlib
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -78,8 +79,8 @@ def compare(seed):
         if real is None:
             return None
         done = subprocess.run(["sh", "-c", SCRIPT], cwd=folder, capture_output=True, text=True, check=False, timeout=60)
-        if "STOP: I cannot read" in done.stdout:  # for example, the last line ends with a backslash
-            return ""
+        if "STOP: I cannot read" in done.stdout:  # this is right only if the last step goes on after its last line
+            return "" if re.search(r"[^\\]\\[ \t]*\r?\n(\s*(#.*)?\n)*$", text) else f"{seed}: the script does not read this file\n{text!r}"
         ours = {line.split()[0] for line in done.stdout.split("----")[0].splitlines()}
         if ours != set(real):
             return f"{seed}: Docker sees {sorted(set(real))}, and the script sees {sorted(ours)}\n{text!r}"

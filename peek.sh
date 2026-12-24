@@ -362,7 +362,7 @@ check_server() {
 check_servers() { # HOST...
   [ $# -gt 1 ] || check_server "$1"
   for one; do case $one in ''|*[!!-~]*) cannot "\"$one\" is not a server address";; esac; done
-  printf 'server %s\n' "$@" >"$tmp/list"; [ "$(grep -c . "$tmp/list" 2>/dev/null)" = $# ] || cannot "I cannot write to $tmp. Is the disk full?"
+  printf 'server %s\n' "$@" >"$tmp/list"; [ $(($(wc -l 2>/dev/null <"$tmp/list") + 0)) = $# ] || cannot "I cannot write to $tmp. Is the disk full?"
   check_many "$tmp/list" servers
 }
 
@@ -371,8 +371,7 @@ check_servers() { # HOST...
 check_list() { # FILE
   [ -f "$1" ] && [ -r "$1" ] || cannot "I cannot read the file $1."
   tr -d '\r' <"$1" | grep -v '^[[:space:]]*\(#.*\)\{0,1\}$' >"$tmp/list" || cannot "there is no line in $1 that I can check."
-  # For a spreadsheet, the rows go to standard output, and the text for people goes to standard error.
-  [ -z "$csv" ] || { exec 3>&1 1>&2; echo checked_at,check,target,answer,lock,accepted_until,detail >&3; }
+  [ -z "$csv" ] || echo checked_at,check,target,answer,lock,accepted_until,detail >&3 || lost=yes
   echo "Checked on $(date -u '+%Y-%m-%d at %H:%M UTC'):"; echo
   check_many "$tmp/list" checks
 }
@@ -398,9 +397,10 @@ check_many() { # FILE WHAT
       *) unknown=$((unknown + 1)) answer=STOP;;
     esac
     printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$line"
-    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$lock" "$passes" "$line" >&3
+    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$lock" "$passes" "$line" >&3 || lost=yes
   done <"$1"
   echo
+  [ -z "$lost" ] || cannot "I could not write the whole table."
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
   what=$1; shift
   [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock." "$@" "$later" "Fixes: $fixes"
@@ -794,7 +794,7 @@ check_all() { # COMMAND...
     eval "[ -z \"\${$setting:-}\" ]" || cannot "your settings have a proxy ($setting), and I cannot follow it."
   done
   [ -r /proc/net/tcp ] || [ -x /usr/sbin/lsof ] || command -v lsof >/dev/null 2>&1 || cannot "I need lsof to follow a whole command on this system."
-  [ -r /proc/net/tcp ] || PATH=$PATH:/usr/sbin perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or exit;
+  [ -r /proc/net/tcp ] || PATH=$PATH:/usr/sbin perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or exit 1;
     exit(`lsof -nP -a -p $$ -iTCP -Fn 2>/dev/null` !~ /:@{[$s->sockport]}$/m)' || cannot "lsof does not work here, so I could miss connections."
   name=${1##*/}; case $name in env|sh|bash) name="Your command";; esac
   folder
@@ -957,7 +957,8 @@ fewer() { # NEW OLD
 check_fix() { # DOCKERFILE|IMAGE
   # A step goes on after a "\" at the end of a line. A file can choose another sign for this, and we could then miss an image.
   [ ! -f "$1" ] || awk '{ sub(/\r$/, "") } tolower($0) ~ /^[^a-z]*escape[ \t]*=[ \t]*`/ { odd = 1 } !/^[ \t]*(#.*)?$/ { last = $0 }
-    END { exit odd || last ~ /(^|[^\\])\\[ \t]*$/ }' "$1" || cannot "I cannot read $1." "It has an \"# escape\" line, or its last line ends with a \"\\\"."
+    toupper($1) == "ARG" && /(BUILD|TARGET)PLATFORM=/ { odd = 1 }
+    END { exit odd || last ~ /(^|[^\\])\\[ \t]*$/ }' "$1" || cannot "I cannot read $1." "It has an \"# escape\" line, it sets TARGETPLATFORM itself, or its last line ends with a \"\\\"."
   if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images"
   [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
   [ ! -f "$1" ] || cp "$1" "$tmp/new" || cannot "I cannot write to $tmp. Is the disk full?"
@@ -994,7 +995,7 @@ check_fix() { # DOCKERFILE|IMAGE
     [ "$new" != "$text" ] || { echo "        Its version is in an ARG line. Change that line by hand."; continue; }
     awk -v old="$text" -v new="$new" -v platform="$platform" "$scripts"'
       # Change only the name of an image, and only the whole name. For "node:20", leave "node:20-alpine" and "node:20@sha256:..." alone.
-      function place(before) { return step == "FROM" ? before ~ /[ \t]$/ : (so_far before) ~ /^[ \t]*[A-Za-z]+([ \t]+--[^ \t]+)*[ \t]+--(mount=([^ \t]*,)?)?from=$/ }
+      function place(before) { return step == "FROM" ? (so_far before) ~ /[ \t]$/ : (so_far before) ~ /^[ \t]*[A-Za-z]+([ \t]+--[^ \t]+)*[ \t]+--(mount=([^ \t]*,)?)?from=$/ }
       NR == 1 && sub(/^\357\273\277/, "") { mark = "\357\273\277" }
       { this = $0; sub(/\r$/, "", this) }
       inside(this) || this ~ /^[ \t]*(#.*)?$/ { print mark $0; mark = ""; next }
@@ -1049,7 +1050,7 @@ main() {
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
-  image='' box='' gentle='' proxy='' platform='' csv='' family=any
+  image='' box='' gentle='' proxy='' platform='' csv='' lost='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in
@@ -1062,7 +1063,8 @@ main() {
       check_command "$name" 127.0.0.1 "$@";;
     all) shift; [ $# -gt 0 ] || cannot "give me a command to run."; check_all "$@";;
     fix) [ $# -eq 2 ] || cannot "give me a Dockerfile or an image, for example: sh peek.sh fix Dockerfile"; check_fix "$2";;
-    csv) [ $# -eq 2 ] || cannot "give me a file, for example: sh peek.sh csv servers.txt"; csv=yes; check_list "$2";;
+    csv) csv=yes; exec 3>&1 1>&2   # the rows go to standard output, and the text for people goes to standard error
+      [ $# -eq 2 ] || cannot "give me a file, for example: sh peek.sh csv servers.txt"; check_list "$2";;
     list) [ $# -eq 2 ] || cannot "give me a file, for example: sh peek.sh list servers.txt"; check_list "$2";;
     image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
     server) shift; [ $# -gt 0 ] || cannot "give me a server, for example: sh peek.sh server example.com"; check_servers "$@";;

@@ -2,7 +2,7 @@
 # An MCP server for peek-quantum. An assistant without a terminal, such as Claude Desktop, can then use peek.sh.
 # It runs on your own computer, and it needs only the Perl that macOS and most Linux systems have.
 #   claude mcp add peek-quantum -- perl /path/to/mcp/server.pl
-# It has three checks. It leaves out "run", "all", "image" and "fix", because they start programs on your computer.
+# It has three checks. It leaves out "run", "all", "image" and "fix", because they start your own commands or images.
 use strict;
 use warnings;
 use Encode ();
@@ -102,7 +102,8 @@ while (defined(my $line = <STDIN>)) {
   my $request = eval { $json->decode($line) };
   if (ref $request ne "HASH") { fail(undef, $@ ? -32700 : -32600, $@ ? "This is not JSON." : "This is not a request."); next }
   my ($id, $method, $params) = @$request{qw(id method params)};
-  next if !exists $request->{id} || !defined $method;    # a notification does not get an answer
+  next if !exists $request->{id};    # a notification does not get an answer
+  if (!defined $method || ref $method) { fail($id, -32600, "This is not a request."); next }
   $params = {} if ref $params ne "HASH";
 
   # The newer version of MCP sends its number with each request. The older ones send it once, in "initialize".

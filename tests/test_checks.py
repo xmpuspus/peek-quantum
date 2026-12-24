@@ -64,6 +64,8 @@ class Server(Case):
             self.check("STOP", self.peek(new, "nothing.invalid"), "I could not check 1 of 2 servers.")
         # On a full disk the list gets lost. "All 0 servers" is not a GOOD.
         self.assertIn("STOP: I cannot write to /dev/null", self.inside("tmp=/dev/null; check_servers a.com b.com"))
+        half = "printf() { command printf 'server a.com\\nserver b.c'; }; tmp=$PWD; check_servers a.com b.com"
+        self.assertIn("I cannot write to", self.inside(half.replace("; tmp", "; tell() { echo $*; }; tmp")))
 
     def test_a_list_of_checks(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
@@ -125,7 +127,7 @@ class Server(Case):
         self.write(
             "list",
             "server tls\nserver ff\nserver long\nssh me@a.com\nssh old\nimage a until 2099-01-01\nimage b\nserver gone until 2020-01-01\n"
-            "=1+1 x\nserver @a\nserver -a\nserver +a\n",
+            "=1+1 x\nserver @a\nserver \x01-a\nserver +a\n",
         )
         steps = """one_check() { case $2 in
           tls) echo "BAD: tls accepts only an old lock, that of TLS 1.2.";;
@@ -136,7 +138,7 @@ class Server(Case):
           a|b) echo "  BAD   git"; echo "  STOP  curl"; echo "BAD: x";;
           gone) echo "BAD: gone accepts only an old lock, X25519.";;
           *) echo "STOP: x";; esac; }; """
-        seen = self.inside(steps + "mkdir t; tmp=$PWD/t; csv=yes; check_list list")
+        seen = self.inside(steps + "mkdir t; tmp=$PWD/t; csv=yes; exec 3>&1 1>&2; check_list list")
         rows = [row[1:] for row in csv.reader(seen.splitlines()[1:], strict=True)]
         part = "old lock in git (I could not check all of its tools)"
         self.assertEqual(
@@ -157,6 +159,14 @@ class Server(Case):
             ],
         )
         self.assertEqual([row[5] for row in rows[5:7]], [f"a: {part}", f"b: {part}"])
+        # A row that got lost is not a GOOD, and an error does not go into the table.
+        self.write("list", "ssh me@a.com\n")
+        good = steps + "tmp=$PWD/t; csv=yes; "
+        self.assertIn("GOOD: all 1 checks", self.inside(good + "exec 3>/dev/null; check_list list"))
+        self.assertIn("STOP: I could not write the whole table.", self.inside(good + "exec 3>&-; check_list list 2>/dev/null"))
+        for words in (["csv", "gone"], ["csv"]):
+            done = self.peek(*words)
+            self.assertEqual((done.returncode, done.stdout, "STOP: " in done.stderr), (2, "", True))
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
@@ -906,8 +916,11 @@ else:
         keep = 'open("all", "wb").write(b"".join(iter(lambda: s.recv(9999), b"")))'
         self.write("client.py", (self.dir / "client.py").read_text().replace('print("got", s.recv(10))', keep))
         with serve(answer) as host:
-            self.check("GOOD", self.peek("all", *client, host, self.dir / "first"))
+            look = f'{" ".join(map(str, client))} {host} {self.dir}/first; find "$TMPDIR" -name "*.answer" -exec wc -c "{{}}" ";"'
+            done = self.peek("all", "sh", "-c", look)
+        self.check("GOOD", done)
         self.assertEqual((self.dir / "all").read_bytes(), reply(NEW) + data)
+        self.assertRegex(done.stdout, r"(?m)^ *70000 .*\.answer$")  # SECURITY.md gives this limit
 
 
 class Fix(Case):
@@ -1118,7 +1131,11 @@ class Fix(Case):
         self.write("Dockerfile", "FROM python:3.12-trixie\nRUN <<END\nFROM node:20\n")
         self.assertIn("<<END", self.inside('images_in "$1"', "Dockerfile"))
         # Here a step does not end where we expect it, and that could hide an image.
-        for text in "# syntax=a/b\n# Escape = `\nFROM a\nENV D=C:\\\nFROM b\n", "FROM a\r\nFROM b \\ \r\n# end\r\n\r\n":
+        for text in (
+            "# syntax=a/b\n# Escape = `\nFROM a\nENV D=C:\\\nFROM b\n",
+            "FROM a\r\nFROM b \\ \r\n# end\r\n\r\n",
+            "arg TARGETPLATFORM=linux/arm64\nFROM --platform=$TARGETPLATFORM a\n",
+        ):
             self.write("Dockerfile", text)
             self.assertIn("STOP: I cannot read Dockerfile.\n", self.inside(steps))
         # The same image can be written in two ways, and both lines must change.
@@ -1136,7 +1153,7 @@ class Fix(Case):
         # The platform can be on a line of its own. An empty ARG has the value behind ":-".
         self.write(
             "Dockerfile",
-            "ARG V=\nFROM python:${V:-3.12}-bookworm\nFROM \\\n  --platform=linux/arm64 \\\n  a/b:1-bookworm\n",
+            "ARG V=\nFROM python:${V:-3.12}-bookworm\nFROM \\\n  --platform=linux/arm64 \\\na/b:1-bookworm\n",
         )
         self.assertEqual(
             self.inside('images_in "$1"', "Dockerfile"),
@@ -1144,7 +1161,7 @@ class Fix(Case):
         )
         seen = self.inside(steps)
         self.assertIn("\n+FROM python:${V:-3.12}-trixie\n", seen)
-        self.assertIn("\n+  a/b:1-trixie\n", seen)
+        self.assertIn("\n+a/b:1-trixie\n", seen)
         # A tool that is gone is not repaired.
         self.write("Dockerfile", "FROM own/x:1-bookworm\n")
         tools = """check_image() { case $1 in

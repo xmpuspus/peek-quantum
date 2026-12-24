@@ -41,6 +41,7 @@ Before you run one of these, tell the user what it does:
 
 - Repeat the limit that the output gives. For example, `all` can miss a program that ignores the proxy.
 - A GOOD for the tools in an image is not a GOOD for the app in it.
+- A GOOD for the tools on this computer is not a GOOD for a server or for your apps.
 - GOOD is only about recordings. It does not mean that a service is safe from hackers.
 - BAD does not mean that the connection is unsafe today.
 - STOP means that the script could not tell. Never report it as GOOD.
