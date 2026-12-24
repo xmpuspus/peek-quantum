@@ -2,22 +2,7 @@
 
 ## 0.3.0
 
-New:
-
-- `sh peek.sh csv FILE` writes the answers of a list as a table for a spreadsheet.
-- AI assistants can run the checks. There is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
-
-Repaired:
-
-- On a full disk, the check of several servers could say "all 0 servers use the new lock". It says STOP now.
-- If the platform of an image is in an `ARG` line, `fix` says STOP. Before, it checked the platform of your computer.
-- `all` does not pass the password for a proxy on to a server any more.
-- `fix` also shows the change if `--platform` is on a line of its own.
-- On a Mac, `all` first checks that `lsof` works.
-
-A new test compares `fix` with the real Docker on random Dockerfiles.
-
-## 0.2.0
+We did not publish version 0.2.0. Its work is in this one.
 
 New checks:
 
@@ -25,6 +10,9 @@ New checks:
 - `sh peek.sh fix Dockerfile` tries newer images, checks them, and prints the change.
 - `sh peek.sh a.com b.com c.com` checks many servers at once. You do not need the word `server`.
 - `sh peek.sh list FILE` checks a list of servers and images, for a dated record. You can accept a known BAD until a day.
+- `sh peek.sh csv FILE` writes the answers of a list as a table for a spreadsheet.
+
+AI assistants can run the checks. There is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
 
 Better answers:
 
@@ -40,7 +28,7 @@ Better answers:
 Repaired:
 
 - The page with fixes had an SSH line that stopped `ssh` on Ubuntu 20.04 to 24.04 and Debian 12. It has a line for each version now.
-- On a Mac, about 1 of 100 Control-C did not end the script. Now it ends.
+- On a Mac, about 1 of 100 Control-C did not end the script. Now it ends. In its first moments, you can need a second one.
 - An early Control-C could leave a small process or an empty folder behind.
 
 New pages: [40 servers that developers use, and five AI coding agents](survey/README.md).

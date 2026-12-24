@@ -47,7 +47,10 @@ class Server(Case):
     def test_old_lock(self):
         for group, name in ((OLD, "X25519"), (0x17, "P-256"), (0x18, "P-384")):
             with serve(picks(group)) as host:
-                self.check("BAD", self.peek("server", host), f"accepts only an old lock, {name}.", "peek-quantum#fixes")
+                done = self.peek("server", host)
+                self.check("BAD", done, f"{host} accepts only an old lock, {name}.\n", "Only its owner can change that.\n")
+                self.assertIn("  Somebody can record it now, and a quantum computer\n  can open it later.\n", done.stdout)
+                self.assertIn("peek-quantum#fixes\n", done.stdout)
 
     def test_many_servers(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
@@ -1630,7 +1633,7 @@ esac""".replace("DIR", str(self.dir))
         self.write("list", "".join(f"image {'has-tools' if n % 2 else 'liar'}\n" for n in range(6)))
         done = self.peek("list", "list", path=path, wait=5)
         self.check("BAD", done, "3 of 6 checks use an old lock.", "I could not check 3 of them.")
-        self.assertEqual(done.stdout.count("  BAD   has-tools: old lock in git\n"), 3, done.stdout)
+        self.assertEqual(done.stdout.count("  BAD   has-tools: old lock in git (I could not check all of its tools)\n"), 3, done.stdout)
         # Docker on another computer
         for place in "tcp://docker:2376", "ssh://me@build":
             self.check("STOP", self.peek("image", "has-tools", path=path, DOCKER_HOST=place), "on another computer", "docs/ci.md")

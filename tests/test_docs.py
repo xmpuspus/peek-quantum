@@ -72,7 +72,10 @@ class Docs(unittest.TestCase):
     def test_recorder_number(self):
         *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]
         same, extra, missed, warned = map(int, total[:4])
-        self.assertIn(f"Both saw the same {same} connections", (ROOT / "README.md").read_text())
+        more = sum(int(row[2]) > 0 for row in rows)
+        self.assertIn(
+            f"Both saw the same {same} connections](tests/recorder.txt). In {more} of the commands,", (ROOT / "README.md").read_text()
+        )
         self.assertEqual((len(rows), extra), (20, 0))
         # If the recorder saw more than "all", then "all" warned about it and did not say GOOD.
         self.assertTrue(all(int(row[3]) and row[4] != "GOOD" for row in rows if int(row[2])))
