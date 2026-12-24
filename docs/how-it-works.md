@@ -51,19 +51,40 @@ A test program would not tell you much, because your program has its own library
 
 The server cannot see a difference, so it picks what it would pick for your program.
 
-A server name often has an IPv6 and an IPv4 address, and they can lead to different computers. The script asks both, if Perl is there. If one of them picks an old lock, the answer is BAD, and it shows which address that was.
+A server name often has an IPv6 and an IPv4 address, and they can lead to different computers. The script connects to both, if Perl is there. If one of them picks an old lock, the answer is BAD, and it shows which address that was.
 
 After a BAD, the script sends the server one more message that offers only new locks. The result shows which side has to change.
 
 With the word `PEEK`, step 2 is different. Your program connects to the script directly, so the answer covers only your side.
 
+## With `all`, your command does its real work
+
+`run` stops your command at its first message. `all` lets it run to the end:
+
+1. The script starts a small proxy on your own computer, and your command uses it for each connection.
+2. The proxy connects to the server that your command wants, and it passes all bytes on in both directions.
+3. It keeps a copy of the first part of each direction, and it writes down which program made the connection.
+4. When your command ends, the script reads the locks in these messages and prints the table.
+
+If your program offered only old locks, the script then sends the server one message with the new lock. So you see "program side", or "both sides" if the server must change too. If the server does not answer that message, you see "program side at least".
+
+The proxy does not have a key, so it sees only encrypted bytes after the first two messages.
+
+At the same time, the script looks at the open connections of your command and of each program that it started. If one of them does not use the proxy, the table shows "went around me", and the answer is not GOOD.
+
 ## A refusal alone is not a BAD
 
-A server can refuse a message for many reasons. So `sh peek.sh server` sends two messages:
+A server can refuse a message for many reasons. So `sh peek.sh server` sends up to three messages:
 
-1. The first one offers only the new lock. If the server picks it, the answer is GOOD.
-2. The second one offers the new lock and old ones. If the server picks an old one, the answer is BAD.
-3. If the server refuses both, the reason is not clear, so the answer is STOP.
+1. The first one offers only the new lock, and it is about 1,500 bytes long. If the server picks the lock, the answer is GOOD.
+2. The second one is short. If only this one works, the answer is STOP.
+3. The third one offers the new lock and old ones. If the server picks an old one, the answer is BAD.
+
+If the server refuses all of them, the reason is not clear, so the answer is STOP.
+
+**Why the length matters.** Most programs send a key for the new lock in their first message, and that key has 1,216 bytes. The message is then too long for one network packet, and some network devices drop it. [Cloudflare measured this](https://blog.cloudflare.com/pq-2025/) for 0.05% of the connections to its customers' servers. A check with a short message does not notice that.
+
+The key in our message has the right size and form, but nobody can use it. We hang up after the first answer, so it does not need to work.
 
 ## SSH works in the same way
 
@@ -77,9 +98,12 @@ An SSH server sends its list as soon as you connect. The script reads that list,
 | `11eb` | SecP256r1MLKEM768 |
 | `11ed` | SecP384r1MLKEM1024 |
 | `0200`, `0201`, `0202` | ML-KEM alone, in three sizes |
+| `11e9`, `11ea`, `11ee`, `11ef`, `11f0` | Other pairs with ML-KEM, from drafts |
 
 In SSH, every lock with `mlkem` or `sntrup` in its name counts as new. The numbers come from [the public list of TLS locks](https://www.iana.org/assignments/tls-parameters/tls-parameters.xhtml#tls-parameters-8).
 
 Most of these mix an old lock with ML-KEM. An attacker must then break both.
+
+Some older programs, such as those from Go 1.23, offer a draft with the name X25519Kyber768Draft00 (`6399`). Many servers do not accept it any more. If a server still picks it, the answer is STOP, and you must update the program.
 
 The new locks need TLS 1.3, so the script also looks at the version. A message with an older version counts as old. If a server picks a number that is not in the script, or a lock that your program did not offer, the answer is STOP.

@@ -38,3 +38,44 @@ You need Docker and about 6 GB of space:
 ```sh
 sh survey/run.sh > survey/images.csv
 ```
+
+## 9 of 40 servers that developers use still have only an old lock
+
+On 24 December 2026, we also checked 40 servers. Developer tools and developers use them every day: for code, packages, images, system downloads, sign-in and AI.
+
+| Owner | Only an old lock |
+|---|---|
+| GitHub | `github.com`, `api.github.com`, `ghcr.io` |
+| Microsoft | `login.microsoftonline.com`, `dev.azure.com`, `mcr.microsoft.com` |
+| Red Hat | `quay.io` |
+| Ubuntu | `archive.ubuntu.com` |
+| Let's Encrypt | `acme-v02.api.letsencrypt.org` |
+
+The other 31 accept the new lock. [All answers are here](servers.txt).
+
+- We chose the 40 by hand, so this is not a share of the internet.
+- Two runs gave the same answers, and OpenSSL 4.1 agrees for each of the nine.
+- A large service has many computers. Yours can reach another one and get another answer.
+- An old lock does not mean that a server is unsafe today. It means that a recording can be opened later.
+
+You can do it again in less than a minute:
+
+```sh
+sh survey/servers.sh
+```
+
+## Two of five AI coding agents have a connection with an old lock
+
+On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container for 25 seconds at most. The key was made up, so the agents could not do real work. [All connections are here](agents.txt).
+
+- For Copilot CLI, the old lock is on the side of `api.github.com`.
+- For Codex, `git` makes the two old connections. Both sides must change there, because `github.com` has only an old lock too.
+- Copilot CLI and OpenCode did not reach an AI service with this key. So we checked the one of Copilot CLI on its own.
+- "Did not connect" means that the script did not see the pick of a server. It does not show a fault of that server.
+- Compare the servers, and not the number of connections. An agent can try again many times.
+- With a real login, an agent can contact more servers. We did not test that.
+- The programs change every week. The numbers are from one day.
+
+```sh
+sh survey/agents.sh
+```

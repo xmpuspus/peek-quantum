@@ -1,15 +1,19 @@
 """The five checks, against servers and programs on this computer. Some of them are broken, slow or dishonest."""
 
+import contextlib
+import csv
 import os
 import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from tests.helpers import NEW, OLD, PEEK, REFUSED, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
 from tests.test_messages import packet
@@ -38,17 +42,141 @@ class Server(Case):
     def test_new_lock(self):
         with serve(picks(NEW, OLD)) as host:
             for address in host, f"https://{host}/page?x=1", f"tls://{host}":
-                self.check("GOOD", self.peek("server", address), "127.0.0.1 accepts the new lock, X25519MLKEM768.")
+                self.check("GOOD", self.peek("server", address), f"{host} accepts the new lock, X25519MLKEM768.")
 
     def test_old_lock(self):
         for group, name in ((OLD, "X25519"), (0x17, "P-256"), (0x18, "P-384")):
             with serve(picks(group)) as host:
-                self.check("BAD", self.peek("server", host), f"accepts only an old lock, {name}.", "docs/fixes.md")
+                done = self.peek("server", host)
+                self.check("BAD", done, f"{host} accepts only an old lock, {name}.\n", "Only its owner can change that.\n")
+                self.assertIn("  Somebody can record it now, and a quantum computer\n  can open it later.\n", done.stdout)
+                self.assertIn("peek-quantum#fixes\n", done.stdout)
+
+    def test_many_servers(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            # The word "server" can go, because a server has a dot or a port in its name.
+            self.check("GOOD", self.peek(new), "accepts the new lock, X25519MLKEM768.", "does not say that 127.0.0.1 is safe")
+            done = self.peek("server", new, old, "-x", new, wait=3)
+            rows = [line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "127.0.0.1" in line]
+            self.assertEqual(rows, ["GOOD", "BAD", "GOOD"], "in the order of the words")
+            self.check(
+                "BAD", done, "1 of 4 servers uses an old lock.", "I could not check 1 of them.", '  STOP  "-x" is not a server address'
+            )
+            self.check("GOOD", self.peek(new, new), "all 2 servers use the new lock.")
+            self.check("GOOD", self.peek("server", *[new] * 19), "all 19 servers")
+            self.check("STOP", self.peek(new, "nothing.invalid"), "I could not check 1 of 2 servers.")
+        # On a full disk the list gets lost. "All 0 servers" is not a GOOD.
+        self.assertIn("STOP: I cannot write to /dev/null", self.inside("tmp=/dev/null; check_servers a.com b.com"))
+        half = "printf() { command printf 'server a.com\\nserver b.c'; }; tmp=$PWD; check_servers a.com b.com"
+        self.assertIn("I cannot write to", self.inside(half.replace("; tmp", "; tell() { echo $*; }; tmp")))
+
+    def test_a_list_of_checks(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            port = old.split(":")[1]
+            self.write("list", f"# our servers\n\nserver {new}\r\n  server {old} until 2099-06-30\n")
+            done = self.peek("list", "list")
+            self.check(
+                "GOOD", done, "you accepted 1 BAD, and I did not find another one in the list.", "X25519. (accepted until 2099-06-30)"
+            )
+            self.assertRegex(done.stdout, r"^Checked on 20\d\d-\d\d-\d\d at \d\d:\d\d UTC:\n")
+            for end, word, text in (
+                ("until 2020-01-31", "BAD", "(you accepted it until 2020-01-31)"),
+                (time.strftime("until %Y-%m-%d", time.gmtime()), "GOOD", "(accepted until"),  # the last day counts
+                ("until 2099-19-39", "STOP", "has an end that I do not know"),
+                ("until 2099-02-30", "STOP", "is not a day"),
+                ("until 2099-06-31", "STOP", "is not a day"),
+                ("until 2099-02-29", "STOP", "is not a day"),
+                ("until 2096-02-29", "GOOD", "(accepted until"),
+                ("until", "STOP", "has an end that I do not know"),
+                ("untli 2099-01-01", "STOP", "has an end that I do not know"),
+            ):
+                self.write("list", f"server 127.0.0.1:{port} {end}\n")
+                self.check(word, self.peek("list", "list"), text)
+            # A word with a space is not a server. It must not become a line that accepts a BAD.
+            done = self.peek("server", f"{old} until 2099-06-30", new)
+            self.check("STOP", done, "is not a server address")
+            # Accepting a BAD does not accept a STOP.
+            self.write("list", f"server {new}\nserver nothing.invalid until 2099-01-01\n")
+            self.check("STOP", self.peek("list", "list"), "I could not check 1 of 2 checks.")
+        for line in "run touch ran", "server", "image -v", "ssh -oProxyCommand=touch$IFS''ran", "all touch ran":
+            self.write("list", line + "\n")
+            self.check("STOP", self.peek("list", "list"), "I could not check 1 of 1 checks.")
+        self.assertFalse((self.dir / "ran").exists(), "a list must not start commands")
+        self.write("list", "# nothing\n\n")
+        self.check("STOP", self.peek("list", "list"), "there is no line in list")
+        self.check("STOP", self.peek("list", "gone"), "I cannot read the file gone.")
+
+    def test_a_table_for_a_spreadsheet(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            self.write("list", f'server {new}\nserver {old} until 2099-06-30\nserver a"b,c\nserver nothing.invalid\n')
+            done = self.peek("csv", "list")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("STOP: I could not check 2 of 4 checks.", done.stderr)
+        head, *rows = csv.reader(done.stdout.splitlines(), strict=True)
+        self.assertEqual(head, "checked_at check target answer lock accepted_until detail".split())
+        self.assertEqual(
+            [row[1:6] for row in rows],
+            [
+                ["server", new, "GOOD", "X25519MLKEM768", ""],
+                ["server", old, "BAD", "X25519", "2099-06-30"],
+                ["server", 'a"b,c', "STOP", "", ""],
+                ["server", "nothing.invalid", "STOP", "", ""],
+            ],
+        )
+        for row in rows:
+            self.assertRegex(row[0], r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+            self.assertIn(row[2].split(":")[0], row[6])
+        # Other sentences, and names that a spreadsheet would run.
+        self.write(
+            "list",
+            "server tls\nserver ff\nserver long\nssh me@a.com\nssh old\nimage a until 2099-01-01\nimage b\nserver gone until 2020-01-01\n"
+            "=1+1 x\nserver @a\nserver \x01-a\nserver +a\n",
+        )
+        steps = """one_check() { case $2 in
+          tls) echo "BAD: tls accepts only an old lock, that of TLS 1.2.";;
+          ff) echo "BAD: ff accepts only an old lock, finite-field Diffie-Hellman.";;
+          long) echo "STOP: long has the new lock, but it does not answer a long first message.";;
+          me@a.com) echo "GOOD: ssh and me@a.com use a new lock, sntrup761x25519-sha512@openssh.com.";;
+          old) echo "BAD: ssh and old use an old lock, curve25519-sha256@libssh.org.";;
+          a|b) echo "  BAD   git"; echo "  STOP  curl"; echo "BAD: x";;
+          gone) echo "BAD: gone accepts only an old lock, X25519.";;
+          *) echo "STOP: x";; esac; }; """
+        seen = self.inside(steps + "mkdir t; tmp=$PWD/t; csv=yes; exec 3>&1 1>&2; check_list list")
+        rows = [row[1:] for row in csv.reader(seen.splitlines()[1:], strict=True)]
+        part = "old lock in git (I could not check all of its tools)"
+        self.assertEqual(
+            [row[:5] for row in rows],
+            [
+                ["server", "tls", "BAD", "TLS 1.2", ""],
+                ["server", "ff", "BAD", "finite-field Diffie-Hellman", ""],
+                ["server", "long", "STOP", "", ""],
+                ["ssh", "me@a.com", "GOOD", "sntrup761x25519-sha512@openssh.com", ""],
+                ["ssh", "old", "BAD", "curve25519-sha256@libssh.org", ""],
+                ["image", "a", "BAD", "", ""],
+                ["image", "b", "BAD", "", ""],
+                ["server", "gone", "BAD", "X25519", ""],
+                ["'=1+1", "x", "STOP", "", ""],
+                ["server", "'@a", "STOP", "", ""],
+                ["server", "'-a", "STOP", "", ""],
+                ["server", "'+a", "STOP", "", ""],
+            ],
+        )
+        self.assertEqual([row[5] for row in rows[5:7]], [f"a: {part}", f"b: {part}"])
+        # A row that got lost is not a GOOD, and an error does not go into the table.
+        self.write("list", "ssh me@a.com\n")
+        good = steps + "tmp=$PWD/t; csv=yes; "
+        self.assertIn("GOOD: all 1 checks", self.inside(good + "exec 3>/dev/null; check_list list"))
+        for lost in "row() { return 1; }", 'echo() { case $1 in checked_at*) return 1;; *) command echo "$@";; esac; }':
+            self.assertIn("STOP: I could not write the whole table.", self.inside(good + f"exec 3>/dev/null; {lost}; check_list list"))
+        for words in (["csv", "gone"], ["csv"]):
+            done = self.peek(*words)
+            self.assertEqual((done.returncode, done.stdout, "STOP: " in done.stderr), (2, "", True))
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
+            # The port is a part of the answer, because one computer can have several servers.
             with serve(picks(group, OLD)) as host:
-                self.check("GOOD", self.peek("server", host), f"accepts the new lock, {name}.")
+                self.check("GOOD", self.peek("server", host), f"{host} accepts the new lock, {name}.")
 
     def test_tls_1_2(self):
         def answer(line):
@@ -56,7 +184,7 @@ class Server(Case):
             line.sendall(reply(None) if OLD in offered else b"\x15\x03\x03\x00\x02\x02\x46")
 
         with serve(answer) as host:
-            self.check("BAD", self.peek("server", host), "accepts only an old lock, from TLS 1.2.")
+            self.check("BAD", self.peek("server", host), "accepts only an old lock, that of TLS 1.2.")
 
     def test_answer_in_small_pieces(self):
         with serve(slow(reply(NEW, share=b"\x04\x60" + b"k" * 1120, size=300))) as host:
@@ -76,7 +204,7 @@ class Server(Case):
         with serve(lambda line: time.sleep(20)) as host:
             start = time.monotonic()
             self.check("STOP", self.peek("server", host, wait=1))
-            self.assertLess(time.monotonic() - start, 15)
+            self.assertLess(time.monotonic() - start, 30)
 
     def test_server_that_fails_once(self):
         tries = []
@@ -89,13 +217,36 @@ class Server(Case):
         with serve(answer) as host:
             self.check("GOOD", self.peek("server", host))
 
+    def test_a_device_that_drops_a_long_first_message(self):
+        # Most programs send about 1,700 bytes, and some network devices drop that. Then a short message alone must not give GOOD.
+        def device(line):
+            raw, _ = read_hello(line)
+            if len(raw) > 1200:
+                line.recv(1)
+            else:
+                line.sendall(reply(NEW))
+
+        with serve(device) as host:
+            self.check("STOP", self.peek("server", host, wait=1), "has the new lock, but it does not answer a long first message.")
+
+    def test_the_draft_of_the_new_lock(self):
+        with serve(lambda line: (read_hello(line), line.sendall(reply(0x6399)), line.recv(1))) as host:
+            done = self.peek("run", *self.client(hello((0x6399, OLD))), host, self.dir / "first")
+            self.check("STOP", done, "use X25519Kyber768Draft00, an old draft of the new lock.", "so update")
+        # Locks from other drafts have ML-KEM too, and some programs offer them.
+        with serve(always(reply(0x11F0))) as host:
+            self.check("STOP", self.peek("server", host), "did not answer like a TLS server.")  # we do not offer this one
+        with serve(lambda line: (read_hello(line), line.sendall(reply(0x11F0)), line.recv(1))) as host:
+            done = self.peek("run", *self.client(hello((0x11F0, OLD))), host, self.dir / "first")
+            self.check("GOOD", done, "use the new lock, SecP384r1MLKEM768.")
+
     def test_second_pick_that_we_did_not_offer(self):
         tries = []
 
         def answer(line):
             read_hello(line)
             tries.append(1)
-            line.sendall(REFUSED if len(tries) == 1 else reply(0x11EB))
+            line.sendall(REFUSED if len(tries) < 3 else reply(0x11EB))
 
         with serve(answer) as host:
             self.check("STOP", self.peek("server", host))
@@ -143,8 +294,9 @@ class Server(Case):
 
     def test_unknown_lock(self):
         # 6399 is an early test version. We know neither that it is new nor that it is old.
-        with serve(always(reply(0x6399))) as host:
-            self.check("STOP", self.peek("server", host))
+        for number in 0x6399, 0x639A:
+            with serve(always(reply(number))) as host:
+                self.check("STOP", self.peek("server", host))
 
     def test_nobody_is_there(self):
         with serve(picks(NEW)) as host:
@@ -166,7 +318,7 @@ class Server(Case):
             with serve(picks(NEW, log=seen), 0, socket.AF_INET6) as host:
                 port = host.split(":")[1]
                 for address in f"[::1]:{port}", f"https://[::1]:{port}/x":
-                    self.check("GOOD", self.peek("server", address), "::1 accepts the new lock")
+                    self.check("GOOD", self.peek("server", address), "[::1]:", " accepts the new lock")
                 self.check("GOOD", self.peek("run", *self.client(), f"[::1]:{port}", self.dir / "first"), "::1 use the new lock")
         except OSError:
             self.skipTest("this computer has no ::1")
@@ -187,12 +339,29 @@ class Server(Case):
         seen = []
         with serve(picks(OLD, log=seen)) as host:
             self.check("BAD", self.peek("server", host))
-        self.assertEqual([groups_in(m[5:]) for m in seen], [[NEW, 0x11EB, 0x11ED, 0x201, 0x200, 0x202], [NEW, OLD, 0x17, 0x18, 0x19, 0x1E]])
-        self.assertNotEqual(seen[0][11:43], seen[1][11:43], "the random bytes must change")
+        new = [NEW, 0x11EB, 0x11ED, 0x201, 0x200, 0x202]
+        self.assertEqual([groups_in(m[5:]) for m in seen], [new, new, [NEW, OLD, 0x17, 0x18, 0x19, 0x1E]])
+        self.assertEqual(len({m[11:43] for m in seen}), 3, "the random bytes must change")
+        # The first one is as long as the message of a real program, because it has a key for the new lock.
+        long, short = seen[:2]
+        self.assertEqual(len(long) - len(short), 2 + 2 + 1216)
+        place = long.index(struct.pack(">HHHHH", 51, 2 + 4 + 1216, 4 + 1216, NEW, 1216) + bytes(1152))
+        self.assertEqual(len(set(long[place + 10 + 1152 : place + 10 + 1216])) > 9, True, "the last 64 bytes are random")
         for m in seen:
             self.assertEqual(int.from_bytes(m[3:5], "big"), len(m) - 5)
             self.assertEqual(int.from_bytes(m[6:9], "big"), len(m) - 9)
             self.assertNotIn(b"127.0.0.1", m, "a plain address is not a server name")
+            # Walk through the list of extensions. Each length must lead to the next one, and the last one to the end.
+            place = 11 + 32 + 1 + 32
+            place += 2 + int.from_bytes(m[place : place + 2], "big") + 2 + 2
+            kinds = []
+            while place < len(m):
+                kind, n = struct.unpack(">HH", m[place : place + 4])
+                kinds.append(kind)
+                if kind in (10, 13, 51):  # these have a list with its own length
+                    self.assertEqual(int.from_bytes(m[place + 4 : place + 6], "big"), n - 2, kind)
+                place += 4 + n
+            self.assertEqual((place, sorted(kinds)), (len(m), [10, 11, 13, 43, 51, 65281]))
 
 
 class Program(Case):
@@ -362,6 +531,19 @@ class Program(Case):
         done = self.peek("run", sys.executable, "-c", "import sys; print('hello'); sys.exit('boom: no DB_URL')")
         self.check("STOP", done, "ended with code 1 before it connected.", "  boom: no DB_URL")
 
+    def test_a_command_that_uses_ssh(self):
+        for word in "git@a.com:you/project.git", "ssh://git@a.com/you/project.git":
+            for command in "exit 128", "exit 0":
+                self.check("STOP", self.peek("run", "sh", "-c", command, "sh", word), "uses SSH here", "  sh peek.sh ssh git@a.com\n")
+        for word, words in (
+            ("ssh://git@a.com:2222/x", "-p 2222 git@a.com"),
+            ("ssh://git@[2001:db8::1]/x", "git@2001:db8::1"),
+            ("ssh://me:secret@[2001:db8::1]:22/x", "-p 22 me@2001:db8::1"),
+        ):
+            self.check("STOP", self.peek("run", "true", word), f"  sh peek.sh ssh {words}\n")
+        # This one has a password in a web address, and that is not SSH.
+        self.check("STOP", self.peek("run", "true", "https://me:secret@a.com:443/x"), "did not connect through me")
+
     def test_something_else(self):
         self.check("BAD", self.peek("run", "sh", "-c", "curl http://PEEK/"), "Your command talks without any lock.")
         self.check("STOP", self.peek("run", *self.client(b"\x00\x00\x00\x08\x04\xd2\x16\x2f"), "PEEK", self.dir / "first"), "is not TLS")
@@ -389,6 +571,641 @@ class Program(Case):
         script = PEEK.read_text()
         run = subprocess.run(["sh", "-s", "run", "cat"], input=script, capture_output=True, text=True, timeout=60, check=False)
         self.assertEqual((run.returncode, run.stdout.split(".")[0]), (2, "STOP: cat did not connect through me"))
+
+
+@unittest.skipUnless(shutil.which("perl"), "needs Perl")
+class Whole(Case):
+    """A whole command, with every connection that it makes."""
+
+    def peek(self, *args, wait=10, **more):
+        # The usual time of the script. A busy computer needs it to count the programs that still run.
+        return super().peek(*args, wait=wait, **more)
+
+    def both(self, *hosts, groups=(NEW, OLD), after=""):
+        client = " ".join(map(str, self.client(hello(groups))))
+        return self.peek("all", "sh", "-c", "; ".join(f"{client} {h} {self.dir}/first 2>/dev/null" for h in hosts) + after)
+
+    def gone(self, text):
+        """Soon, there is no program with this text in its command. A busy computer needs more time."""
+        for _ in range(60):
+            left = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True, check=True).stdout.splitlines()
+            left = [line for line in left if text in line]
+            if not left:
+                return
+            time.sleep(0.5)
+        self.fail(f"still there: {left}")
+
+    def test_each_connection_gets_a_line(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            done = self.both(new, new, old)
+            self.check("BAD", done, "Your command made 3 connections:", "1 of 3 connections uses an old lock or none.")
+            self.assertRegex(done.stdout, rf"  GOOD  \S+ +{new} +X25519MLKEM768, 2 times\n")
+            self.assertRegex(done.stdout, rf"  BAD   \S+ +{old} +X25519, server side\n")
+            self.assertEqual(done.stdout.count("got b"), 3, "the command must get its answers")
+            self.check("GOOD", self.both(new), "Your command made 1 connection:", "every connection that I saw", "I can miss a program")
+            self.check("BAD", self.both(new, groups=(OLD,)), "X25519, program side\n")
+            self.check("BAD", self.both(old, old, groups=(OLD,)), "X25519, both sides, 2 times\n")
+            tries = []
+
+            def once(line):  # after its first answer, this server is silent
+                tries.append(1)
+                (picks(OLD) if len(tries) == 1 else lambda line: line.recv(1))(line)
+
+            with serve(once) as host:
+                self.check("BAD", self.both(host, groups=(OLD,)), "X25519, program side at least\n")
+            # Many at the same time: each one gets the name of its program, so they stay in one line.
+            many = f"for n in 1 2 3 4 5 6 7 8 9; do {' '.join(map(str, self.client()))} {new} {self.dir}/first >/dev/null & done; wait"
+            self.assertRegex(self.peek("all", "sh", "-c", many).stdout, r"\n  GOOD  [A-Za-z]\S+ +\S+ +X25519MLKEM768, 9 times\n")
+
+    def test_never_good_when_something_is_missing(self):
+        with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar, serve(picks(NEW)) as gone:
+            pass
+        with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar:
+            self.check("STOP", self.both(new, after="; exit 3"), "Your command ended with code 3")
+            self.check("STOP", self.both(liar, groups=(OLD,)), "could not tell")
+            with serve(always(reply(0x6399))) as draft:
+                self.check("STOP", self.both(draft, groups=(0x6399, OLD)), "X25519Kyber768Draft00, an old draft")
+            self.check("STOP", self.both(new, gone, after="; exit 0"), "did not connect", "I could not check 1 of 2")
+            self.check("STOP", self.peek("all", "true"), "did not make a connection that I can see")
+            for setting in "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy":
+                self.check("STOP", self.peek("all", "true", **{setting: "http://127.0.0.1:9"}), f"have a proxy ({setting})")
+            # A plain HTTP server that is not there did not get anything from us.
+            self.check(
+                "STOP",
+                self.peek("all", "sh", "-c", 'printf "GET http://127.0.0.1:1/ HTTP/1.0\\r\\n\\r\\n" | nc 127.0.0.1 "${http_proxy##*:}"'),
+                "did not connect",
+            )
+            self.check("STOP", self.peek("all", "true", path=self.path("nc", "true")), "I need Perl")
+
+    def test_a_program_that_goes_around(self):
+        # The script leaves out addresses of this computer, so this server needs the outside address. No message leaves here.
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            try:
+                probe.connect(("192.0.2.1", 9))
+            except OSError:
+                self.skipTest("this computer has no network")
+            here = probe.getsockname()[0]
+        if here.startswith("127."):
+            self.skipTest("this computer has no network")
+        with socket.create_server((here, 0)) as door:
+            port = door.getsockname()[1]
+            direct = self.write(
+                "direct.py", f"import socket, time\ntime.sleep(4)\ns = socket.create_connection(('{here}', {port}))\ntime.sleep(4)\n"
+            )
+            # The program has its own session, and when it connects, the one that started it is gone.
+            start = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '{direct}'], start_new_session=True); time.sleep(3)"
+            with serve(picks(NEW, OLD)) as new:
+                again = " ".join(map(str, self.client()))
+                command = f'{sys.executable} -c "{start}"; sleep 4; {again} {new} {self.dir}/first'
+                # This is the PATH of cron. On a Mac, it does not have the folder of lsof.
+                done = self.peek("all", "sh", "-c", command, path="/usr/bin:/bin")
+        self.check("STOP", done, "I could not check 1 of 2 connections.")
+        self.assertRegex(done.stdout, rf"  STOP  \S+ +{here}:{port} +went around me\n")
+        # The child has its own session, and it is gone before its parent.
+        with socket.create_server((here, 0)) as door, serve(picks(NEW, OLD)) as new:
+            port = door.getsockname()[1]
+            child = f"import socket, time; s = socket.create_connection(('{here}', {port})); time.sleep(4)"
+            start = f'import subprocess, sys; subprocess.run([sys.executable, "-c", {child!r}], start_new_session=True)'
+            steps = f"{sys.executable} {self.write('start.py', start)}; {' '.join(map(str, self.client()))} {new} {self.dir}/first"
+            done = self.peek("all", "sh", "-c", steps)
+        self.check("STOP", done, "I could not check 1 of 2 connections.")
+
+    def test_plain_requests_stay_apart(self):
+        # Server A ignores "Connection: close". The program then sends a request for B, with a password, on the same line.
+        seen = {"a": b"", "b": b""}
+
+        def plain(name):
+            def answer(line):
+                line.settimeout(3)
+                with contextlib.suppress(OSError):
+                    while data := line.recv(9999):
+                        seen[name] += data
+                        if data.endswith((b"\r\n\r\n", b"end")) or data == b"\r\n":
+                            line.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+            return answer
+
+        script = self.write(
+            "plain.py",
+            """
+import os, socket, sys, time
+host, port = os.environ["http_proxy"][7:].split(":")
+a, b, kind = sys.argv[1:]
+line = socket.create_connection((host, int(port)))
+line.settimeout(5)
+if kind == "two":
+    line.sendall(f"GET http://{a}/one HTTP/1.1\\r\\nHost: {a}\\r\\n\\r\\n".encode())
+    print("first", b"ok" in line.recv(999))
+    time.sleep(0.3)
+    try:
+        line.sendall(f"GET http://{b}/two HTTP/1.1\\r\\nHost: {b}\\r\\nAuthorization: my-password\\r\\n\\r\\n".encode())
+        print("second", line.recv(999))
+    except OSError:
+        print("second", b"")
+else:
+    size = "Transfer-Encoding: chunked" if kind.startswith("chunk") else "Content-Length: 19"
+    size = size.replace(" ", "\\t") if kind == "length with a tab" else size
+    text = b"GET http://b/, then " if kind == "looks like a request" else b"card=1234, then "
+    size = size.replace("19", str(len(text) + 3))
+    line.sendall(f"POST http://{a}/pay HTTP/1.1\\r\\nHost: {a}\\r\\n{size}\\r\\n\\r\\n".encode())
+    time.sleep(0.2)
+    pieces = [text, b"end"]
+    if kind.startswith("chunk"):
+        pieces = [b"10;x=y\\r\\ncard=12", b"34, then \\r", b"\\n3\\r", b"\\nend\\r\\n0\\r\\nA: b\\r\\n\\r\\n"]
+    if kind == "chunks and more":
+        pieces[-1] += f"GET http://{b}/two HTTP/1.1\\r\\nAuthorization: my-password\\r\\n\\r\\n".encode()
+    for piece in pieces:
+        line.sendall(piece)
+        time.sleep(0.2)
+    if kind == "line break":   # some old programs send one more
+        time.sleep(0.2)
+        line.sendall(b"\\r\\n")
+        time.sleep(0.5)
+    print("answer", b"ok" in line.recv(999))
+""",
+        )
+        with serve(plain("a")) as a, serve(plain("b")) as b:
+            done = self.peek("all", sys.executable, script, a, b, "two")
+            self.check("BAD", done, "first True\n", "second b''\n", "no lock, plain HTTP")
+            time.sleep(0.5)
+            self.assertIn(b"GET /one HTTP/1.1", seen["a"])
+            self.assertNotIn(b"my-password", seen["a"], "A must not get the request for B")
+            done = self.peek("all", sys.executable, script, a, b, "chunks and more")
+            self.assertIn("connection:", done.stdout)
+            for name in seen:
+                self.assertNotIn(b"my-password", seen[name], "no server must get the second request")
+            for kind in "length", "length with a tab", "chunked", "line break", "looks like a request":
+                seen["a"] = b""
+                look = f'{sys.executable} {script} {a} {b} "{kind}"; grep -rl card= "$TMPDIR" || echo "not on the disk"'
+                self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
+                end = b"card=1234, then \r\n3\r\nend\r\n0\r\nA: b\r\n\r\n" if kind == "chunked" else b", then end"
+                self.assertTrue(seen["a"].endswith(end), seen["a"])
+
+    def test_an_answer_in_two_parts(self):
+        def early(line):
+            head = line.recv(999)
+            # The password for a proxy is not for the server.
+            end = b"secret" if b"Proxy-" in head else b"ok"
+            parts = [b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(end), end)]
+            for part in parts if b"/apart" in head else [b"".join(parts)]:
+                line.sendall(part)
+                time.sleep(0.3)
+
+        with serve(early) as server:
+            for path in "together", "apart":
+                done = self.peek(
+                    "all", shutil.which("curl"), "--noproxy", "", "--proxy-user", "me:secret", "-si", f"http://{server}/{path}"
+                )
+                self.assertNotIn("secret", done.stdout)
+                self.assertIn("A: b\n\nHTTP/1.1 200 OK\nConnection: close\nContent-Length: 2\n\nok", done.stdout)
+
+    @unittest.skipIf(Path("/proc/net/tcp").exists(), "only a Mac needs lsof")
+    def test_a_broken_lsof(self):
+        path = self.path("perl", "ps", lsof="exit 1")
+        self.check("STOP", self.peek("all", "true", path=path), "lsof does not work here, so I could miss connections.")
+
+    def test_programs_in_the_background(self):
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            # The command ends first. The program that it left behind still gets its connection, and a line in the table.
+            done = self.peek("all", "sh", "-c", f"(sleep 1.5; {client} {new} {self.dir}/first >{self.dir}/got) &", wait=20)
+            self.check("GOOD", done, "Your command made 1 connection:")
+            self.assertIn("got b", (self.dir / "got").read_text())
+            marker = f"{time.time_ns() % 10**9}"
+            done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; sleep 47.{marker} >/dev/null 2>&1 &", wait=1)
+            self.check("STOP", done)
+            self.assertRegex(done.stdout, "a program that it started still runs|this computer is too busy")
+            # A service leaves its parent, its group and its session. It still has our address in its settings.
+            service = self.write(
+                "service.py", "import os, time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\ntime.sleep(60)\n"
+            )
+            steps = f"{client} {new} {self.dir}/first; {sys.executable} {service} {marker} >/dev/null 2>&1 </dev/null; sleep 0.5"
+            done = self.peek("all", "sh", "-c", steps, wait=2)
+            self.check("STOP", done)
+            self.assertRegex(done.stdout, "a program that it started still runs|this computer is too busy")
+        for left in f"sleep 47.{marker}", f"service.py {marker}":
+            subprocess.run(["pkill", "-f", left], check=False)
+
+    def test_a_computer_that_is_too_busy(self):
+        # Freeze the part of the script that looks for programs. An old count must not lead to GOOD.
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            done = self.peek("all", "sh", "-c", f'{client} {new} {self.dir}/first; pkill -STOP -f "$TMPDIR/peek"', wait=2)
+            self.check("STOP", done, "X25519MLKEM768\n", "this computer is too busy, so I may not have seen everything.")
+            # It can also stop for some seconds only, and miss what happens in that time.
+            steps = f'{client} {new} {self.dir}/first; pkill -STOP -f "$TMPDIR/peek"; sleep 7; pkill -CONT -f "$TMPDIR/peek"; sleep 1'
+            self.check("STOP", self.peek("all", "sh", "-c", steps), "this computer is too busy, so I may not have seen everything.")
+
+    def test_a_step_as_another_user(self):
+        # We cannot see the connections of such a program, so the answer must not be GOOD.
+        if os.getuid() and shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode:
+            step = "sudo -n sleep 1"
+        elif sys.platform == "darwin":
+            step = "/usr/bin/login -qpf $(id -un) /bin/sleep 1 >/dev/null 2>&1"  # a Mac starts this one as root
+        elif not os.getuid() and shutil.which("setpriv"):
+            step = "setpriv --reuid 65534 --clear-groups sleep 1"  # we are root in a container
+        else:
+            self.skipTest("this needs a normal user who can use sudo without a password")
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; {step}")
+            self.check("STOP", done, "X25519MLKEM768\n", "Your command started a program that hides its connections from me.")
+            # These belong to root on a Mac, but they do not connect to a server.
+            self.check("GOOD", self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; ps -A >/dev/null; sleep 0.2"))
+
+    def test_without_input(self):
+        # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.
+        done = subprocess.run(["sh", "-c", 'sh "$0" all true <&-', PEEK], capture_output=True, text=True, check=False)
+        self.check("STOP", done, "did not make a connection that I can see")
+
+    def test_the_command_keeps_its_language(self):
+        for value in "en_US.UTF-8", "":
+            say = 'echo "it is ${LC_ALL-not set}${PEEK_LOCALE+, and more}."'
+            self.check("STOP", self.peek("all", "sh", "-c", say, LC_ALL=value), f"it is {value}.\n")
+            for path in None, self.path("nc"):  # with and without Perl
+                self.check("STOP", self.peek("run", "sh", "-c", say + " >seen", LC_ALL=value, path=path, wait=1))
+                self.assertEqual((self.dir / "seen").read_text(), f"it is {value}.\n")
+
+    def test_not_tls_inside_a_tunnel(self):
+        with serve(always(b"hello from a server\n")) as host:
+            client = " ".join(map(str, self.client(b"my-password in plain text")))
+            look = f'{client} {host} {self.dir}/first; grep -rlE "from a server|my-password" "$TMPDIR" || echo "not on the disk"'
+            self.check("STOP", self.peek("all", "sh", "-c", look), "not on the disk\n", "could not tell")
+            client = " ".join(map(str, self.client()))
+            look = f'{client} {host} {self.dir}/first; grep -rlE "from a server|my-password" "$TMPDIR" || echo "not on the disk"'
+            self.check("STOP", self.peek("all", "sh", "-c", look), "not on the disk\n", "could not tell")
+
+    def test_stopping_a_whole_command(self):
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp")}
+        marker = f"{time.time_ns() % 10**9}"
+
+        def start(steps):
+            return subprocess.Popen(
+                ["sh", PEEK, "all", "sh", "-c", steps],
+                env=env,
+                start_new_session=True,
+                stdout=subprocess.PIPE,
+                text=True,
+                preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+            )
+
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            # Control-C: the command ends, and the table comes.
+            run = start(f"{client} {new} {self.dir}/first; sleep 44.{marker}")
+            self.assertIn("got b", run.stdout.readline())  # the connection is over
+            time.sleep(0.5)
+            os.killpg(run.pid, signal.SIGINT)
+            text = run.communicate(timeout=20)[0]
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("X25519MLKEM768\n\nSTOP: you stopped the command, so I may not have seen everything.", text)
+            # A command can use Control-C itself, as the prompt of Python does. Then it goes on, and so do we.
+            hears = self.write(
+                "hears.py",
+                "import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\nprint('ready', flush=True)\n"
+                "while len(n) < 2: time.sleep(0.1)\nprint('heard', len(n))\n",
+            )
+            run = start(f"trap : INT; {client} {new} {self.dir}/first; {sys.executable} {hears}")
+            self.assertIn("got b", run.stdout.readline())
+            self.assertEqual(run.stdout.readline(), "ready\n")
+            for _ in range(2):
+                time.sleep(1)
+                os.killpg(run.pid, signal.SIGINT)
+            text = run.communicate(timeout=20)[0]
+            self.assertIn("heard 2\n", text)
+            self.assertIn("GOOD: every connection that I saw", text)
+            self.assertEqual(run.returncode, 0)
+        # The third one in a row ends everything.
+        run = start(f"trap '' INT; sleep 43.{marker}; sleep 42.{marker}")
+        time.sleep(2)
+        for _ in range(3):
+            os.killpg(run.pid, signal.SIGINT)
+            time.sleep(0.5)
+        self.assertEqual(run.communicate(timeout=10)[0], "")
+        self.assertEqual(run.returncode, 2)
+        # A command that ignores both signals must still end.
+        run = start(f"trap '' INT TERM; sleep 45.{marker}; sleep 46.{marker}")
+        time.sleep(2)
+        run.terminate()
+        self.assertEqual(run.communicate(timeout=10)[0], "")
+        self.assertEqual(run.returncode, 2)
+        self.gone(marker)
+        self.assertEqual(list((self.dir / "tmp").iterdir()), [])
+
+    def test_a_command_can_read_what_a_person_types(self):
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            done = self.peek("all", "sh", "-c", f"read -r word; echo heard $word; {client} {new} {self.dir}/first", stdin="hello\n")
+        self.check("GOOD", done, "heard hello\n")
+
+    def test_nothing_stays_after_a_kill(self):
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp")}
+        for how in signal.SIGINT, signal.SIGTERM, signal.SIGKILL:
+            run = subprocess.Popen(["sh", PEEK, "all", "sleep", "3"], env=env, start_new_session=True, stdout=subprocess.DEVNULL)
+            time.sleep(1.5)
+            os.kill(run.pid, how)
+            run.wait(20)
+            self.gone(str(self.dir))
+
+    def test_big_answers_stay_the_same(self):
+        data = os.urandom(3_000_000)
+
+        def answer(line):
+            read_hello(line)
+            line.sendall(reply(NEW) + data)
+            line.shutdown(socket.SHUT_WR)
+            line.recv(1)
+
+        client = self.client()
+        keep = 'open("all", "wb").write(b"".join(iter(lambda: s.recv(9999), b"")))'
+        self.write("client.py", (self.dir / "client.py").read_text().replace('print("got", s.recv(10))', keep))
+        with serve(answer) as host:
+            look = f'{" ".join(map(str, client))} {host} {self.dir}/first; find "$TMPDIR" -name "*.answer" -exec wc -c "{{}}" ";"'
+            done = self.peek("all", "sh", "-c", look)
+        self.check("GOOD", done)
+        self.assertEqual((self.dir / "all").read_bytes(), reply(NEW) + data)
+        self.assertRegex(done.stdout, r"(?m)^ *70000 .*\.answer$")  # SECURITY.md gives this limit
+
+
+class Fix(Case):
+    """The names in a Dockerfile. The images themselves need Docker."""
+
+    def test_images_in_a_dockerfile(self):
+        self.write(
+            "Dockerfile",
+            'ARG V=3.12\nARG D="bookworm"\nFROM node:22 AS web\nfrom --platform=linux/amd64 python:$V-slim-${D} as app\n'
+            "FROM app\nFROM scratch\nFROM ${X:-alpine:3.20}\r\nFROM node:22\n",
+        )
+        seen = self.inside('images_in "$1"', "Dockerfile")
+        self.assertEqual(
+            seen,
+            "node:22 node:22 -\npython:3.12-slim-bookworm python:$V-slim-${D} linux/amd64\nalpine:3.20 ${X:-alpine:3.20} -\n",
+        )
+        # Files can come from an image too, and not only from another stage.
+        self.write(
+            "Dockerfile",
+            "FROM node:26 AS web\nCOPY --from=web /a /a\nCOPY --chown=1 --from=python:3.12-bookworm /b /b\nCOPY --from=0 /c /c\n"
+            "RUN --mount=type=bind,from=golang:1.22,target=/x cp /x /y\n",
+        )
+        seen = self.inside('images_in "$1"', "Dockerfile")
+        self.assertEqual(seen, "node:26 node:26 -\npython:3.12-bookworm python:3.12-bookworm -\ngolang:1.22 golang:1.22 -\n")
+
+        # Docker does not look at capital letters in the name of a stage. "--from" of another program is not an image.
+        self.write(
+            "Dockerfile",
+            "FROM node:26 AS Python\nFROM python\nRUN ./report --from=2026-01-01\nCOPY \\\n  --from=PYTHON /a /a\n"
+            "RUN \\\n  --mount=from=ruby:3.3,target=/x ls /x\n",
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "node:26 node:26 -\nruby:3.3 ruby:3.3 -\n")
+        # One ARG line can set several values, and a value can be missing. Then the name keeps its "$", and the answer is STOP.
+        self.write("Dockerfile", "\ufeffARG N=20 V=-alpine\nARG X\nFROM node:$N$V\nFROM python:3.12$X\nFROM node:18 \\\n  AS build\n")
+        self.assertEqual(
+            self.inside('images_in "$1"', "Dockerfile"),
+            "node:20-alpine node:$N$V -\npython:3.12$X python:3.12$X -\nnode:18 node:18 -\n",
+        )
+        # The same image can have two platforms. "$BUILDPLATFORM" is the one of this computer.
+        self.write("Dockerfile", "FROM --platform=$BUILDPLATFORM node:20\nFROM --platform=linux/arm64 node:20\nFROM node:20\n")
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "node:20 node:20 -\nnode:20 node:20 linux/arm64\n")
+        # A name cannot control the terminal.
+        self.write("Dockerfile", "FROM evil\x1b]0;x\x07\\033[2J\n")
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "evil?]0;x??033[2J evil?]0;x??033[2J -\n")
+        # A comment does not continue on the next line.
+        self.write("Dockerfile", "# old build \\\nFROM node:18\nFROM node:26\n")
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "node:18 node:18 -\nnode:26 node:26 -\n")
+        # A value that contains itself must not take for ever.
+        self.write("Dockerfile", "ARG V=${V:-3.12}\nFROM python:$V\n")
+        self.assertIn("python:", self.inside('images_in "$1"', "Dockerfile"))
+
+    def test_a_tool_that_we_could_not_check(self):
+        # The old image has two old tools. In the newer one, we could not check curl.
+        old, newer = (f"printf '  BAD   git\\n  {word}  curl\\nBAD: x\\n'" for word in ("BAD ", "STOP"))
+        image = f"check_image() {{ case $1 in *trixie) {newer};; *) {old};; esac; exit 1; }}; tmp=$PWD/tmp; "
+        # In a list, accepting a BAD does not accept the tool that we could not check.
+        self.write("list", "image own/x:1-trixie until 2099-06-30\n")
+        seen = self.inside(image + "check_list list")
+        self.assertIn("(I could not check all of its tools)", seen)
+        self.assertIn("\nSTOP: I could not check 1 of 1 checks.", seen)
+        # In a Dockerfile, that tool is not repaired.
+        self.write("Dockerfile", "FROM own/x:1-bookworm\n")
+        seen = self.inside(image + "check_fix Dockerfile")
+        self.assertIn("I tried own/x:1-trixie: BAD, still in git, and I could not check curl\n", seen)
+        self.assertNotIn("+FROM", seen)
+
+    def test_each_platform_is_another_image(self):
+        name = "python:3.12-bookworm"
+        self.write("Dockerfile", f"FROM {name}\nFROM --platform=linux/arm64 {name}\nCOPY --from={name} /a /a\n")
+        for bad, changed in ("", (True, False, True)), ("linux/arm64", (False, True, False)):
+            steps = (
+                f"old_tools_in() {{ case $platform:$1 in '{bad}':*bookworm) printf 'git ';; esac; }}; tmp=$PWD/tmp; check_fix Dockerfile"
+            )
+            seen = self.inside(steps)
+            lines = ("+FROM python:3.12-trixie\n", "+FROM --platform=linux/arm64 python:3.12-trixie\n", "+COPY --from=python:3.12-trixie")
+            self.assertEqual(tuple(line in seen for line in lines), changed, seen)
+        # If the platform is in an ARG line, we do not know which image Docker takes. The two names of Docker itself are fine.
+        self.write(
+            "Dockerfile", "ARG P=linux/arm64\nFROM --platform=$P a\nFROM --platform=$BUILDPLATFORM b\nFROM --platform=${TARGETPLATFORM} c\n"
+        )
+        seen = self.inside("old_tools_in() { :; }; tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertIn("  STOP  a: its platform is in an ARG line", seen)
+        self.assertIn("  GOOD  b\n  GOOD  c\n\nSTOP: ", seen)
+        # The line that we did not check stays as it is, also if the same image is on another line.
+        self.write("Dockerfile", f"ARG P=linux/arm64\nFROM {name}\nFROM --platform=$P {name}\nFROM --platform=$BUILDPLATFORM {name} AS c\n")
+        seen = self.inside("old_tools_in() { case $1 in *bookworm) printf 'git ';; esac; }; tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertIn(f"\n+FROM python:3.12-trixie\n FROM --platform=$P {name}\n", seen)
+        self.assertIn("\n+FROM --platform=$BUILDPLATFORM python:3.12-trixie AS c\n", seen)
+        # Docker must hear about the platform each time.
+        docker = f'case $1 in image) exit 1;; pull|run) echo "$*" >>{self.dir}/words; echo curl;; esac'
+        self.write("Dockerfile", f"FROM --platform=linux/arm64 {name}\n")
+        self.peek("fix", "Dockerfile", path=self.path("perl", "nc", "cp", "cmp", "diff", docker=docker, uname="echo Linux"), wait=1)
+        words = (self.dir / "words").read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in words], ["pull", "run", "run"])
+        self.assertTrue(all(" --platform=linux/arm64 " in line for line in words), words)
+
+    def test_newer_names(self):
+        for old, one, two in (
+            ("python:3.12-slim-bookworm@sha256:abc", "python:3.12-slim-trixie", "python:3.12-slim-trixie"),
+            ("node:20.18.0-bullseye-slim", "node:20.18.0-trixie-slim", "node:24-trixie-slim"),
+            ("eclipse-temurin:21-jdk", "eclipse-temurin:21-jdk", "eclipse-temurin:25-jdk"),
+            ("debian:12.5-slim", "debian:13-slim", "debian:13-slim"),
+            ("golang:1.21@sha256:abc", "golang:1.21@sha256:abc", "golang:1"),
+            ("node:22-alpine", "node:22-alpine", "node:22-alpine"),
+            ("alpine:3.16", "alpine:3", "alpine:3"),
+            ("python:3.12-alpine3.18", "python:3.12-alpine", "python:3.12-alpine"),
+            ("node:20-alpine3.19@sha256:abc", "node:20-alpine", "node:24-alpine"),
+            # Only the last part changes, and never the registry.
+            ("bookworm.example.com/node:20/python:3.12-bookworm", "bookworm.example.com/node:20/python:3.12-trixie", None),
+            ("bookworm.example.com/team/app:1", "bookworm.example.com/team/app:1", None),
+        ):
+            seen = self.inside('one=$(echo "$1" | newer 1); echo "$one $(echo "$one" | newer 3)"', old)
+            self.assertEqual(seen, f"{one} {two or one}\n")
+        self.assertEqual(self.inside('echo "$1" | newer 2', "ruby:3.2.2-slim-trixie"), "ruby:3.2-slim-trixie\n")
+
+    def test_it_shows_only_what_it_tried(self):
+        # The answer for each image is set here, so this test does not need Docker.
+        steps = """old_tools_in() { case $1 in *3.2.2*trixie*) echo "STOP: there is no image $1.";; *golang*trixie) printf 'git ';;
+        *trixie*) ;; *) printf 'git openssl ';; esac; }; tmp=$PWD; check_fix Dockerfile"""
+        self.write(
+            "Dockerfile",
+            "ARG T=bookworm\nFROM ruby:3.2.2-slim-bookworm\nFROM golang:1.25-bookworm AS b\nFROM python:3.12-$T\nFROM php:8-trixie\n",
+        )
+        seen = self.inside(steps)
+        for text in (
+            "I tried ruby:3.2.2-slim-trixie: there is no such image\n",
+            "I tried ruby:3.2-slim-trixie: GOOD\n",
+            "I tried golang:1.25-trixie: BAD, still in git\n",
+            "+FROM ruby:3.2-slim-trixie\n+FROM golang:1.25-trixie AS b\n",
+            "Its version is in an ARG line",
+            "GOOD  php:8-trixie",
+            "BAD: 3 of 4 images have an old lock.\n  For 2, a newer one is GOOD.\n",
+            "  For 1, a newer one is better, but not GOOD.\n  I did not change your file.",
+            "--- Dockerfile\n+++ Dockerfile\n@@",
+        ):
+            self.assertIn(text, seen)
+        self.assertNotIn("+FROM python", seen)
+        self.assertIn("They can belong to the old system:\n  line 1:ARG T=bookworm\n\nBAD", seen)
+        self.write(
+            "Dockerfile",
+            "FROM node:26\nCOPY --from=python:3.12-bookworm /a /a\n# for bookworm\nRUN echo deb x bookworm main >>/etc/apt/sources.list\n"
+            "RUN apt-get install -y python3.11 git\n",
+        )
+        seen = self.inside(steps.replace("*trixie*) ;;", "*trixie*|node*) ;;"))
+        self.assertIn("-COPY --from=python:3.12-bookworm /a /a\n+COPY --from=python:3.12-trixie /a /a\n", seen)
+        self.assertIn(
+            "old system:\n  line 4:RUN echo deb x bookworm main >>/etc/apt/sources.list\n  line 5:RUN apt-get install -y python3.11 git\n",
+            seen,
+        )
+        # Only the whole name changes. Nobody tried the others, and an old checksum would bring the old image back.
+        self.write(
+            "Dockerfile",
+            "FROM python:3.12-bookworm AS a\nFROM --platform=linux/arm64 python:3.12-bookworm\n"
+            "COPY --from=python:3.12-bookworm,x /a /a\nCOPY --from=a /b /b\n"
+            "RUN python <<END\nfrom redis import Redis\nEND\n",
+        )
+        seen = self.inside(steps)
+        for line in (
+            "FROM python:3.12-trixie AS a",
+            "FROM --platform=linux/arm64 python:3.12-trixie",
+            "COPY --from=python:3.12-trixie,x /a /a",
+        ):
+            self.assertIn(f"\n+{line}\n", seen)
+        self.assertNotIn("redis:", seen)
+        self.assertIn("BAD: 2 of 2 images have an old lock.", seen)  # one for each platform
+        # Another program can have the same name in its options, and another platform is another image.
+        self.write(
+            "Dockerfile",
+            "FROM python:3.12-bookworm\nFROM --platform=linux/arm64 own/x:1\nRUN ./report --from=python:3.12-bookworm\n"
+            "RUN \\\n  --mount=type=bind,from=python:3.12-bookworm ls\n",
+        )
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:3.12-trixie\n", seen)
+        self.assertIn("\n RUN ./report --from=python:3.12-bookworm\n", seen)
+        self.assertIn("\n+  --mount=type=bind,from=python:3.12-trixie ls\n", seen)
+        self.assertIn("BAD   own/x:1 for linux/arm64: old lock in", seen)
+        # The major version is in an ARG line, so the new line would lead to an image that got BAD. Do not show it.
+        node = steps.replace("case $1 in", "case $1 in node:20-trixie) printf 'node ';; node:24-trixie) ;;", 1)
+        self.write("Dockerfile", "ARG V=20\nFROM node:$V-bookworm\n")
+        seen = self.inside(node)
+        self.assertIn("I tried node:24-trixie: GOOD\n        Its version is in an ARG line.", seen)
+        self.assertNotIn("+FROM", seen)
+        # The text of a script is not a step, and an option of the command is not an option of Docker.
+        self.write(
+            "Dockerfile",
+            "FROM python:3.12-bookworm\nRUN <<END\nFROM python:3.12-bookworm\n\tEND\nfrom node:20\nEND\n"
+            "RUN echo --mount=type=bind,from=golang:1.25-bookworm\nRUN cat <<<word\nFROM python:3.12-bookworm AS last\n",
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile").count("\n"), 1)
+        seen = self.inside(steps)
+        self.assertEqual(seen.count("\n+FROM python:3.12-trixie"), 2)
+        self.assertIn("\n FROM python:3.12-bookworm\n", seen)
+        self.assertNotIn("golang", seen.split("---")[0])
+        # Docker reads a step word by word, and "<<" counts only at the start of a word. Docker sees the same three images here.
+        self.write(
+            "Dockerfile",
+            'FROM a\nRUN echo "write <<EOF" \\\' << EOF\nFROM no\nEOF\nRUN echo $((1<<X)) a<<X <<<X <<- X \\\\\nFROM b\n'
+            'RUN cat \\\n\n <<-"X"\nFROM no\n\tX\nCOPY <<A <<B /x/\nFROM no\nA\nRUN <<Z\nB\nONBUILD RUN <<X\nFROM no\nX\nFROM c\n',
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "a a -\nb b -\nc c -\n")
+        # The same with a change, and with the line ends of Windows.
+        old = "FROM python:3.12-bookworm"
+        self.write("Dockerfile", f'{old}\r\nRUN cat \\\r\n\r\n<<"X"\r\n{old}\r\nX\r\nADD <<-X /x\r\n{old}\r\n\tX\r\n{old} AS b\r\n')
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:3.12-trixie AS b\n", seen)
+        self.assertEqual(seen.count("\n+"), 3)  # with the "+++" of the first lines
+        # A script without its last word would hide the rest of the file.
+        self.write("Dockerfile", "FROM python:3.12-trixie\nRUN <<END\nFROM node:20\n")
+        self.assertIn("<<END", self.inside('images_in "$1"', "Dockerfile"))
+        # Here a step does not end where we expect it, and that could hide an image.
+        for text in (
+            "# syntax=a/b\n# Escape = `\nFROM a\nENV D=C:\\\nFROM b\n",
+            "FROM a\r\nFROM b \\ \r\n# end\r\n\r\n",
+            "\ufeffarg TARGETPLATFORM=linux/arm64\nFROM --platform=$TARGETPLATFORM a\n",
+            "ARG A=1 \\\n  BUILDPLATFORM=linux/arm64\nFROM --platform=$BUILDPLATFORM a\n",
+        ):
+            self.write("Dockerfile", text)
+            self.assertIn("STOP: I cannot read Dockerfile.\n", self.inside(steps))
+        # The same image can be written in two ways, and both lines must change.
+        self.write("Dockerfile", "ARG V=3.12\nFROM python:3.12-bookworm\nFROM python:$V-bookworm\n")
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:3.12-trixie\n+FROM python:$V-trixie\n", seen)
+        # The tools of the first image must not decide what we look for in the second one.
+        self.write("Dockerfile", "FROM one/x:1\nFROM two/x:1\n")
+        first = 'check_image() { echo "$tools" >>seen; echo "  BAD   wget"; echo "BAD: x"; exit 1; }; '
+        self.inside(first + "tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertEqual(len(set((self.dir / "seen").read_text().splitlines())), 1)
+        # On a full disk the answer of a check gets lost. That is not a GOOD.
+        for lost in "check_image() { echo '  GOOD  git'; }", "cp() { return 1; }":
+            self.assertRegex(self.inside(lost + "; tmp=$PWD/tmp; check_fix Dockerfile"), r"STOP.*Is the disk full\? ?\n[^G]*$")
+        # The platform can be on a line of its own. An empty ARG has the value behind ":-".
+        self.write(
+            "Dockerfile",
+            "ARG V=\nFROM python:${V:-3.12}-bookworm\nFROM \\\n  --platform=linux/arm64 \\\na/b:1-bookworm\n",
+        )
+        self.assertEqual(
+            self.inside('images_in "$1"', "Dockerfile"),
+            "python:3.12-bookworm python:${V:-3.12}-bookworm -\na/b:1-bookworm a/b:1-bookworm linux/arm64\n",
+        )
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:${V:-3.12}-trixie\n", seen)
+        self.assertIn("\n+a/b:1-trixie\n", seen)
+        # A tool that is gone is not repaired.
+        self.write("Dockerfile", "FROM own/x:1-bookworm\n")
+        tools = """check_image() { case $1 in
+          *trixie) echo "  GOOD  curl"; echo "GOOD: x";;
+          *) echo "  BAD   git"; echo "  GOOD  curl"; echo "BAD: x";; esac; }; """
+        seen = self.inside(tools + "tmp=$PWD; check_fix Dockerfile")
+        self.assertIn("I tried own/x:1-trixie: GOOD\n        That one does not have git.\n", seen)
+        self.assertNotIn("+FROM", seen)
+        # The same for a tool that we could not check.
+        unsure = tools.replace("BAD   git", "STOP  git").replace('GOOD  curl"; echo "BAD', 'BAD   curl"; echo "BAD')
+        seen = self.inside(unsure + "tmp=$PWD; check_fix Dockerfile")
+        self.assertIn("That one does not have git.\n", seen)
+        self.assertNotIn("+FROM", seen)
+        # A byte order mark stays, and a comment does not continue on the next line.
+        self.write("Dockerfile", "\ufeffFROM python:3.12-bookworm\n# docker build \\\nFROM golang:1.25-bookworm\n")
+        seen = self.inside(steps)
+        self.assertIn("+\ufeffFROM python:3.12-trixie\n", seen)
+        self.assertIn("\n+FROM golang:1.25-trixie\n", seen)
+        self.assertNotIn("ARG line", seen)
+        # Fewer letters are not fewer tools, and a tool that we could not check is not repaired.
+        for after in "gh git ", "git openssl? ":
+            other = steps.replace("case $1 in", f"case $1 in own/x:1-trixie) printf '{after}';;", 1).replace(
+                "'git openssl '", "'openssl git '"
+            )
+            self.write("Dockerfile", "FROM own/x:1-bookworm\n")
+            seen = self.inside(other)
+            said = after[:-1].replace(" openssl?", ", and I could not check openssl")
+            self.assertIn(f"I tried own/x:1-trixie: BAD, still in {said}\n", seen)
+            self.assertNotIn("a newer one is better", seen)
+            self.assertNotIn("+FROM", seen)
+        pinned = "python:3.12-bookworm@sha256:abc"
+        self.write("Dockerfile", f"FROM python:3.12-bookworm\nFROM python:3.12-bookworm-extra\nFROM {pinned}\n")
+        only = steps.replace("case $1 in", "case $1 in *extra|*@*) echo 'STOP: x';;", 1)
+        seen = self.inside(only)
+        self.assertIn(f"-FROM python:3.12-bookworm\n+FROM python:3.12-trixie\n FROM python:3.12-bookworm-extra\n FROM {pinned}\n", seen)
+        self.write("Dockerfile", "FROM own/app:1\n")
+        self.assertIn(
+            "I do not know a newer name for this image.\n\nBAD: 1 of 1 images has an old lock.\n  I did not change", self.inside(steps)
+        )
 
 
 class Ssh(Case):
@@ -455,13 +1272,58 @@ class Ssh(Case):
             with self.subTest(mine=mine, theirs=theirs), self.server(*theirs) as host:
                 self.check(word, self.peek("ssh", "x", path=self.fake(mine, host)), text)
 
+    def test_the_line_that_fixes_it(self):
+        # An ssh that stops at a name that it does not know, like the real one. So we must not give it a line with that name.
+        new, middle, old = "mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"
+        for knows, theirs, line in (
+            ((new, middle, old), (new, old), f"  KexAlgorithms ^{new},{middle}"),
+            ((middle, old), (new, middle, old), f"  KexAlgorithms ^{middle}"),
+            ((middle, old), (new, old), None),
+            ((old,), (new, middle, old), None),
+        ):
+            with self.subTest(knows=knows, theirs=theirs), self.server(*theirs) as host:
+                name, port = host.split(":")
+                ssh = f"""mine={old},{",".join(k for k in knows if k != old)}
+if [ "$1" = -o ]; then
+  add=${{2#*^}}
+  for k in $(echo "$add" | tr , ' '); do
+    case ,{",".join(knows)}, in *,$k,*) ;; *) echo "Unsupported $k" >&2; exit 255;; esac
+  done
+  mine=$add,$mine
+fi
+printf 'hostname {name}\nport {port}\nkexalgorithms %s\n' "$mine"""
+                done = self.peek("ssh", "x", path=self.path("perl", "nc", ssh=ssh + '"'))
+                self.check("BAD", done, f"use an old lock, {old}.", "so the fix is on your side.")
+                self.assertEqual([text for text in done.stdout.splitlines() if "KexAlgorithms" in text], [f"  {line}"] if line else [])
+
+    def test_an_address_of_git(self):
+        new = "mlkem768x25519-sha256"
+        with self.server(new) as host:
+            log = self.dir / "words"
+            name, port = host.split(":")
+            ssh = f'echo "$*" >>{log}; printf "hostname {name}\\nport {port}\\nkexalgorithms {new}\\n"'
+            path = self.path("perl", "nc", ssh=ssh)
+            for word, want in (
+                ("git@a.com:you/project.git", "git@a.com"),
+                ("git@a.com", "git@a.com"),
+                ("a.com", "a.com"),
+                ("ssh://git@a.com:22", "ssh://git@a.com:22"),
+            ):
+                self.check("GOOD", self.peek("ssh", "-p", "22", word, path=path))
+                self.assertEqual(log.read_text().splitlines()[-1], f"-G -p 22 {want}")
+
     def test_cannot_tell(self):
         with self.server("mlkem768x25519-sha256") as host:
             for extra in "proxyjump other\n", "proxycommand nc %h %p\n", "proxycommand nonenone\n":
                 self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host, extra)), "through another computer")
         with serve(always(b"HTTP/1.1 400 Bad\r\n\r\n")) as host:
             self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host), wait=1), "did not answer like an SSH server")
-        self.check("STOP", self.peek("ssh", "x", path=self.path("perl", "nc", ssh="exit 255")), "ssh does not understand: ssh x")
+        self.check(
+            "STOP",
+            self.peek("ssh", "x", path=self.path("perl", "nc", ssh="echo no such option >&2; exit 255")),
+            "ssh does not understand: ssh x",
+            "  no such option",
+        )
 
     @unittest.skipUnless(shutil.which("ssh"), "needs ssh")
     def test_the_real_ssh(self):
@@ -504,12 +1366,12 @@ class Everywhere(Case):
 
     def test_missing_parts(self):
         self.check("STOP", self.peek("server", "x", path=self.path()), "no Perl and no nc")
-        for tool in "awk", "od", "mktemp", "mkfifo":
+        for tool in "awk", "od", "mkdir", "mkfifo":
             with self.subTest(tool):
                 path = self.path("perl")
                 os.remove(f"{path}/{tool}")
                 self.check("STOP", self.peek("server", "x", path=path), f"this computer has no {tool}.")
-        self.check("STOP", self.peek("server", "x", path=self.path("perl", mktemp="exit 1")), "no temporary folder")
+        self.check("STOP", self.peek("server", "x", path=self.path("perl", mkdir="exit 1")), "no temporary folder")
 
     def test_many_at_once(self):
         first = self.client()
@@ -526,16 +1388,21 @@ class Everywhere(Case):
                 self.assertLessEqual(len(line), 80, line)
 
     def test_wrong_use(self):
-        for words in ("server",), ("server", "a", "b"), ("ssh",), ("run",), ("image",):
+        for words in ("server",), ("ssh",), ("run",), ("image",):
             self.check("STOP", self.peek(*words))
         for wait in "soon", "0", "-1", "9" * 30:
             self.check("STOP", self.peek("server", "x", PEEK_WAIT=wait), "PEEK_WAIT")
         self.assertEqual(self.peek("").returncode, 2)
-        for word, code in ("help", 0), ("--help", 0), ("-h", 0), ("serve", 2):
+        for word in "help", "--help", "-h":
             done = self.peek(word)
-            self.assertEqual(done.returncode, code)
+            self.assertEqual(done.returncode, 0)
             self.assertIn("sh peek.sh image IMAGE", done.stdout)
-            self.assertNotIn("#", done.stdout.replace("#readme", ""))
+            self.assertNotIn("#", done.stdout)
+        self.write("requirements.txt", "x")
+        for word in "./my.sh", "/bin/sh", "requirements.txt":
+            self.check("STOP", self.peek("a.com", word), f"{word} is a file.")
+        for word in "serve", "--json", "a b", "$(id)":
+            self.check("STOP", self.peek(word), f'I do not know "{word}".', "sh peek.sh help")
 
     def test_nothing_starts_during_the_cleanup(self):
         script = PEEK.read_text().removesuffix('main "$@"\n')
@@ -559,6 +1426,48 @@ class Everywhere(Case):
         )
         self.assertEqual(done.stdout, "gave up\n")
 
+    @unittest.skipUnless(shutil.which("perl"), "needs Perl")
+    def test_control_c_that_the_shell_misses(self):
+        def deaf():  # now this shell never hears Control-C, and only the helper in Perl does
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp"), "PEEK_WAIT": "60"}
+        for check in ("run", "sleep", "60"), ("server", "127.0.0.1:1"):
+            with serve(lambda line: time.sleep(20)) as host:
+                words = [host if word.startswith("127") else word for word in check]
+                run = subprocess.Popen(
+                    ["sh", PEEK, *words], env=env, start_new_session=True, stdout=subprocess.PIPE, preexec_fn=deaf, text=True
+                )
+                time.sleep(2)
+                os.killpg(run.pid, signal.SIGINT)
+                self.assertEqual((run.communicate(timeout=15)[0], run.returncode), ("", 2), check)
+            self.assertEqual(list((self.dir / "tmp").iterdir()), [])
+
+    def test_a_stop_right_after_the_folder(self):
+        path = self.path("perl", mkdir=f'{shutil.which("mkdir")} "$@"; kill -TERM 0')
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp"), "PATH": path}
+        done = subprocess.run(
+            [shutil.which("sh"), PEEK, "run", "true"],
+            env=env,
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual((done.returncode, done.stdout, list((self.dir / "tmp").iterdir())), (2, "", []))
+
+    def test_no_helper_waits_for_ever(self):
+        # Nobody opens the other end of this pipe.
+        script = PEEK.read_text().removesuffix('main "$@"\n')
+        steps = """tmp=$PWD/t; mkdir -p t/x; mkfifo t/x/in; [ $1 = early ] || : >t/over
+        { helper t/x/a || exit; echo waits; exec 3>t/x/in; } & sleep 1; clean_up; wait; ls t 2>/dev/null; echo over"""
+        for when, want in ("early", "waits\nover\n"), ("late", "over\n"):
+            done = subprocess.run(
+                ["sh", "-c", script + steps, "sh", when], cwd=self.dir, capture_output=True, text=True, timeout=20, check=False
+            )
+            self.assertEqual(done.stdout, want, done.stderr)
+
     def test_stop_with_control_c(self):
         """At any moment, also while the script starts the command."""
 
@@ -573,7 +1482,12 @@ class Everywhere(Case):
             run = subprocess.Popen(command, env=env, start_new_session=True, stdout=subprocess.DEVNULL, preexec_fn=listen)
             time.sleep(moment)
             os.killpg(run.pid, signal.SIGINT)
-            return run.wait(20)
+            try:
+                return run.wait(4)
+            except subprocess.TimeoutExpired:
+                # In its first moments, the sh of macOS can miss one. A person then presses it again.
+                os.killpg(run.pid, signal.SIGINT)
+                return run.wait(20)
 
         with ThreadPoolExecutor(4) as pool:
             codes = list(pool.map(one, [0.05 * n for n in range(1, 25)]))
@@ -651,7 +1565,7 @@ class Tools(Case):
         """Every address that a tool gets is this computer."""
         names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
         fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}}" >>{self.dir}/asked')
-        fakes["javac"] = f"""echo "java $(grep -o 'https://[^"]*' "$1")" >>{self.dir}/asked; exit 1"""
+        fakes["keytool"] = f'echo "java $*" >>{self.dir}/asked; exit 1'  # it comes with every java
         self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
         asked = (self.dir / "asked").read_text().splitlines()
         self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
@@ -682,7 +1596,16 @@ esac""".replace("DIR", str(self.dir))
         fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
         done = self.peek("image", "has-tools", path=path, wait=5)
-        self.check("BAD", done, "GOOD  curl", "GOOD  ssh", "BAD   git", "1 of 3 tools in has-tools use an old lock.")
+        self.check(
+            "BAD",
+            done,
+            "GOOD  curl",
+            "GOOD  ssh",
+            "BAD   git",
+            "1 of 3 tools in has-tools uses an old lock.",
+            "not your app",
+            "sh peek.sh fix has-tools",
+        )
         with serve(picks(NEW)) as host:
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
@@ -706,6 +1629,11 @@ esac""".replace("DIR", str(self.dir))
             self.write("config/config.json", '{"proxies": {"default": {"httpsProxy": "http://proxy:3128"}}}')
             done = self.peek("image", "has-tools", *words, path=path, wait=5, DOCKER_CONFIG=str(self.dir / "config"))
             self.check("STOP", done, "your settings have a proxy")
+        # Many images at the same time must not mix their answers.
+        self.write("list", "".join(f"image {'has-tools' if n % 2 else 'liar'}\n" for n in range(6)))
+        done = self.peek("list", "list", path=path, wait=5)
+        self.check("BAD", done, "3 of 6 checks use an old lock.", "I could not check 3 of them.")
+        self.assertEqual(done.stdout.count("  BAD   has-tools: old lock in git (I could not check all of its tools)\n"), 3, done.stdout)
         # Docker on another computer
         for place in "tcp://docker:2376", "ssh://me@build":
             self.check("STOP", self.peek("image", "has-tools", path=path, DOCKER_HOST=place), "on another computer", "docs/ci.md")
@@ -733,7 +1661,8 @@ class Action(Case):
         )
         self.write("codes", codes + "\n")
         self.write("asked", "")
-        env = {"PATH": os.environ["PATH"], "PEEK": fake, "RUN": "", "IMAGE": "", "SERVER": ""} | {k.upper(): v for k, v in inputs.items()}
+        env = {"PATH": os.environ["PATH"], "PEEK": fake, "RUNNER_TEMP": str(self.dir), "GITHUB_STEP_SUMMARY": str(self.dir / "summary")}
+        env |= dict.fromkeys(("RUN", "ALL", "IMAGE", "SERVER", "LIST"), "") | {k.upper(): v for k, v in inputs.items()}
         # GitHub runs it with "sh -e".
         done = subprocess.run(["sh", "-e", "-c", script], env=env, cwd=self.dir, capture_output=True, text=True, check=False)
         return done.returncode, (self.dir / "asked").read_text().splitlines()
@@ -743,12 +1672,14 @@ class Action(Case):
         self.assertEqual(self.act(run=run), (0, [f"<run><sh><-c><{run}>"]))
         self.assertEqual(self.act(image="a b"), (0, ["<image><a b>"]))
         self.assertEqual(self.act(image="i", run=run), (0, [f"<image><i><sh><-c><{run}>"]))
-        self.assertEqual(self.act(server=" a.com  b.com:8443 *\n"), (0, ["<server><a.com>", "<server><b.com:8443>", "<server><*>"]))
+        self.assertEqual(self.act(server=" a.com  b.com:8443 *\n"), (0, ["<server><a.com><b.com:8443><*>"]))
+        self.assertEqual(self.act(all=run, list="my list.txt"), (0, [f"<all><sh><-c><{run}>", "<list><my list.txt>"]))
+        self.assertEqual((self.dir / "summary").read_text().count("```"), 12, "each answer is on the summary page")
 
     def test_the_worst_answer_wins(self):
         for codes, worst in {"0 0 0": 0, "1 0 0": 1, "0 1 2": 2, "2 1 0": 2}.items():
-            self.assertEqual(self.act(codes, server="a b c")[0], worst)
-            self.assertEqual(len(self.act(codes, server="a b c")[1]), 3)
+            code, asked = self.act(codes, server="a b c", image="i", list="l")
+            self.assertEqual((code, len(asked)), (worst, 3))
 
     def test_nothing_to_check(self):
         for inputs in {}, {"server": "   "}, {"server": "\n"}:

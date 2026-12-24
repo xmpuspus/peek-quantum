@@ -7,11 +7,17 @@ inputs:
   run:
     description: "A harmless command that connects to a server. It stops at its first message, unless it ignores proxy settings."
     default: ""
+  all:
+    description: "A command that runs to its end, for example: npm ci. We check the connections that it makes."
+    default: ""
   image:
     description: "A container image. With run, the command runs inside this image. Without run, we check the tools in it."
     default: ""
   server:
     description: "One or more servers with a space between them, for example: example.com api.example.com:8443"
+    default: ""
+  list:
+    description: "A file with one check on each line, for example: server example.com"
     default: ""
 runs:
   using: composite
@@ -20,15 +26,30 @@ runs:
       env:
         PEEK: ${{ github.action_path }}/peek.sh
         RUN: ${{ inputs.run }}
+        ALL: ${{ inputs.all }}
         IMAGE: ${{ inputs.image }}
         SERVER: ${{ inputs.server }}
+        LIST: ${{ inputs.list }}
       run: |
-        worst=0 checks=0
-        check() { checks=$((checks + 1)); sh "$PEEK" "$@" || { code=$?; [ "$code" -le "$worst" ] || worst=$code; }; }
+        worst=0 checks=0 out=${RUNNER_TEMP:-/tmp}/peek-answer
+        # Show each answer in the log and on the summary page of the run.
+        check() {
+          checks=$((checks + 1)) code=0
+          # A file and not a pipe, because a program that your command leaves behind would keep a pipe open.
+          sh "$PEEK" "$@" >"$out" || code=$?
+          cat "$out"; [ "$code" -le "$worst" ] || worst=$code
+          # The log of your own command can be long, so the summary page gets only our lines.
+          [ "$1" != all ] || { grep -n '^Your command made [0-9]* connection' "$out" | tail -n 1 >"$out.line"
+            if [ -s "$out.line" ]; then sed "1,$(($(cut -d: -f1 "$out.line") - 1))d" "$out"; else grep -A 2 '^STOP: ' "$out" | tail -n 3; fi >"$out.end"; mv "$out.end" "$out"; }
+          [ -z "${GITHUB_STEP_SUMMARY:-}" ] || { echo '```'; cat "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+        }
         set -f
-        for host in $SERVER; do check server "$host"; done
+        # shellcheck disable=SC2086
+        [ -z "$(echo $SERVER)" ] || check server $SERVER
         if [ "$IMAGE" ] && [ "$RUN" ]; then check image "$IMAGE" sh -c "$RUN"
         elif [ "$IMAGE" ]; then check image "$IMAGE"
         elif [ "$RUN" ]; then check run sh -c "$RUN"; fi
-        [ "$checks" -gt 0 ] || { echo "STOP: give me run, image or server."; exit 2; }
+        [ -z "$ALL" ] || check all sh -c "$ALL"
+        [ -z "$LIST" ] || check list "$LIST"
+        [ "$checks" -gt 0 ] || { echo "STOP: give me run, all, image, server or list."; exit 2; }
         exit "$worst"

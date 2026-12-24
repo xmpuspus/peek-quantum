@@ -17,7 +17,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 PEEK = pathlib.Path(os.environ.get("PEEK", ROOT / "peek.sh")).resolve()
 SHELLS = [s for s in ("sh", "dash", "bash", "zsh", "ksh", "mksh", "yash", "busybox sh") if shutil.which(s.split()[0])]
 # Most shells have [, echo and printf inside. In yash, they work only if the system has them as programs too.
-TOOLS = "sh awk od tr cat mktemp mkfifo sleep rm grep head cut uname sed env printf echo [".split()
+TOOLS = "sh awk od tr cat date mkdir mkfifo sleep rm grep head cut uname sed env printf echo [".split()
 NEW, OLD = 0x11EC, 0x1D
 
 
@@ -45,8 +45,18 @@ def hello(groups=(NEW, OLD), *, before=b"", after=b"", versions=(0x0304, 0x0303)
     return record(message(1, body + struct.pack(">H", len(extensions)) + extensions), size)
 
 
-def reply(group=NEW, *, share=b"", before=b"", random=b"R" * 32, tls13=None, size=16384):
+# A server without a key in its answer puts this in place of the random bytes. It asks the program to send a key first.
+AGAIN = bytes.fromhex("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
+
+
+def key(n):
+    """A key of n bytes, with its length in front."""
+    return struct.pack(">H", n) + b"k" * n
+
+
+def reply(group=NEW, *, share=b"", before=b"", random=None, tls13=None, size=16384):
     """The first message of a server. Without a group, it is a TLS 1.2 server."""
+    random = random or (b"R" * 32 if share or group is None else AGAIN)
     extensions = before
     if tls13 if tls13 is not None else group is not None:
         extensions += extension(43, b"\x03\x04")
@@ -173,6 +183,11 @@ class Case(unittest.TestCase):
         path = self.dir / name
         path.write_bytes(data if isinstance(data, bytes) else data.encode())
         return str(path)
+
+    def inside(self, steps, *words):
+        """Run steps with the functions of the script, and not the whole script."""
+        script = PEEK.read_text().removesuffix('main "$@"\n') + "export LC_ALL=C; "
+        return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
 
     def peek(self, *args, shell="sh", path=None, wait=2, stdin=None, script=PEEK, **env):
         clean = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and k != "JAVA_TOOL_OPTIONS"}

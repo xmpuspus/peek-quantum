@@ -42,6 +42,54 @@ class Docs(unittest.TestCase):
         used = {v for p in PAGES for v in re.findall(r"xmpuspus/peek-quantum@v([\d.]+)", p.read_text())}
         self.assertEqual(used, {version})
 
+    def test_agent_numbers(self):
+        """The table of AI agents in the README says the same as survey/agents.txt."""
+        service = {
+            "Claude Code": "api.anthropic.com",
+            "Codex": "api.openai.com",
+            "Copilot CLI": "api.githubcopilot.com",
+            "Gemini CLI": "generativelanguage.googleapis.com",
+        }
+        *parts, last = (ROOT / "survey/agents.txt").read_text().split("== ")[1:]
+        page = re.findall(r"^\| (\w[\w ]+) (\d[\d.]+) \| ([^|]+) \| ([^|]+) \|$", (ROOT / "README.md").read_text(), re.M)
+        self.assertEqual(len(page), 5)
+        self.assertEqual([f"{name} {version}" for name, version, *_ in page], [part.split("\n")[0] for part in parts])
+        for (name, _, own, others), part in zip(page, parts, strict=True):
+            servers = {}
+            for word, server in re.findall(r"^  (GOOD|BAD|STOP) +\S+ +(\S+)", part, re.M):
+                servers.setdefault(server, set()).add(word)
+            words = servers.pop(service.get(name), set())
+            if name == "Copilot CLI":  # it did not reach this one, so there is a check of its own
+                self.assertIn(f"BAD: {service[name]} accepts only an old lock", last)
+                self.assertFalse(words)
+                words = {"BAD"}
+            self.assertEqual(own.split()[0], "New" if words == {"GOOD"} else "Old" if "BAD" in words else "Not", name)
+            good = sum(words == {"GOOD"} for words in servers.values())
+            self.assertEqual(int((re.match(r"(\d+) with the new lock", others) or [0, 0])[1]), good, name)
+            for server, words in servers.items():
+                self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
+
+    def test_recorder_number(self):
+        *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]
+        same, extra, missed, warned = map(int, total[:4])
+        more = sum(int(row[2]) > 0 for row in rows)
+        self.assertIn(
+            f"Both saw the same {same} connections](tests/recorder.txt). In {more} of the commands,", (ROOT / "README.md").read_text()
+        )
+        self.assertEqual((len(rows), extra), (20, 0))
+        # If the recorder saw more than "all", then "all" warned about it and did not say GOOD.
+        self.assertTrue(all(int(row[3]) and row[4] != "GOOD" for row in rows if int(row[2])))
+
+    def test_server_numbers(self):
+        rows = re.findall(r"^  (GOOD|BAD|STOP) +(\S+) accepts", (ROOT / "survey/servers.txt").read_text(), re.M)
+        old = {host for word, host in rows if word == "BAD"}
+        for page in "README.md", "survey/README.md":
+            text = (ROOT / page).read_text()
+            table = re.search(r"\| (?:Servers|Only an old lock) \|\n\|---\|---\|\n((?:\|.*\n)+)", text)[1]
+            self.assertEqual(set(re.findall(r"`([^`]+)`", table)), old, page)
+            self.assertIn(f"{len(rows)} servers", text)
+            self.assertRegex(text, rf"\b{len(rows) - len(old)} (of them )?accept the new lock")
+
     def test_survey_numbers(self):
         rows = list(csv.DictReader((ROOT / "survey/images.csv").read_text().splitlines()))
         answers = {r["image"]: r["answer"] for r in rows if r["tool"] == LANGUAGE[r["image"].split(":")[0]]}
@@ -61,12 +109,14 @@ class Docs(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", r["digest"]) for r in rows))
 
     def test_commands_have_the_right_form(self):
-        known = {"run", "image", "server", "ssh"}
+        known = {"run", "all", "image", "fix", "server", "ssh", "list", "csv"}
         seen = set()
         for page in PAGES:
             for text in blocks(page, "sh", ""):
                 for line in re.findall(r"sh (?:ci/)?peek\.sh([^|\n]*)", text):
                     words = shlex.split(line)
+                    if words and "." in words[0]:  # a server does not need the word "server"
+                        words.insert(0, "server")
                     if words:
                         self.assertIn(words[0], known, f"{page.name}: {line}")
                         self.assertGreater(len(words), 1, line)
@@ -78,7 +128,7 @@ class Docs(unittest.TestCase):
     def test_action_inputs(self):
         action = (ROOT / "action.yml").read_text()
         inputs = set(re.findall(r"^  (\w+):$", action.split("runs:")[0], re.M))
-        self.assertEqual(inputs, {"run", "image", "server"})
+        self.assertEqual(inputs, {"run", "all", "image", "server", "list"})
         for page in PAGES:
             for text in blocks(page, "yaml"):
                 for block in re.findall(r"uses: xmpuspus/peek-quantum@\S+\n\s+with:\n((?:\s+\w+: .+\n)+)", text):

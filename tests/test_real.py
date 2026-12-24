@@ -61,7 +61,7 @@ class OpenSSL(Case):
         if "Cipher is (NONE)" in text:
             return None
         if "TLSv1.2" in text:
-            return "from TLS 1.2"
+            return "that of TLS 1.2"
         found = re.search(r"Negotiated TLS1.3 group: (\S+)|Peer Temp Key: (?:ECDH, )?(\w+)", text)
         name = found[1] or found[2]
         return NAMES.get(name.lower(), name)
@@ -92,7 +92,7 @@ class OpenSSL(Case):
                 words.add(lock)
                 self.assertIn(f"lock, {lock}.", seen.stdout)
                 self.assertEqual(seen.returncode, 0 if "MLKEM" in lock else 1, seen.stdout)
-        self.assertEqual(words, {"X25519MLKEM768", "X25519", "P-256", "from TLS 1.2"}, "each kind of answer must come up")
+        self.assertEqual(words, {"X25519MLKEM768", "X25519", "P-256", "that of TLS 1.2"}, "each kind of answer must come up")
 
         for name, host in hosts.items():
             self.assertEqual(self.peek("server", host, wait=20).returncode, 1 if name in ("old only", "TLS 1.2") else 0, name)

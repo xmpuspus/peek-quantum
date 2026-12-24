@@ -1,7 +1,7 @@
 # The shared look of all recordings. It is the look of paste-quantum too.
 Set Shell "bash"
 Set FontFamily "JetBrainsMono Nerd Font"
-Set FontSize 22
+Set FontSize 24
 Set LineHeight 1.2
 Set Width 1240
 Set Padding 28

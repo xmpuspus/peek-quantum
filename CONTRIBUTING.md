@@ -24,6 +24,16 @@ Then run `sh peek.sh` on a computer that has the tool, and put the answer into y
 
 Tell us the command, the answer and your system. If you can, also say what `openssl s_client -connect HOST:443` prints after `Negotiated TLS1.3 group`.
 
+## Make a release
+
+1. Change the version in `peek.sh`, `CHANGELOG.md`, `mcp/`, `skills/` and each `peek-quantum@v` in the documents. A test finds the ones that you forget.
+2. After the merge, take a clean copy of `main` and run `sh mcp/pack.sh` there. It writes `peek-quantum.mcpb`, the file for Claude Desktop.
+3. Make the release `vX.Y.Z` for the commit of that copy, with two files from it: `peek.sh` and `peek-quantum.mcpb`.
+
+GitHub locks a release, so you cannot add a file later.
+
+After that, a job puts the new version into the MCP registry.
+
 ## Run the tests
 
 ```sh

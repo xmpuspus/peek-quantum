@@ -5,6 +5,7 @@ Find the part that the answer blames, and change it. Then run the same check aga
 | The answer blames | Go to |
 |---|---|
 | An image or a program on Debian 12 | [Debian 12 has an old OpenSSL](#debian-12-has-an-old-openssl) |
+| A program on Red Hat 9 | [Red Hat 9 needs one setting](#red-hat-9-needs-one-setting) |
 | `git` on Debian or Ubuntu | [git uses another library there](#git-uses-another-library-on-debian-and-ubuntu) |
 | `java` | [Java needs version 25](#java-needs-version-25) |
 | `ssh` | [SSH puts an old lock first](#ssh-puts-an-old-lock-first) |
@@ -17,7 +18,13 @@ Find the part that the answer blames, and change it. Then run the same check aga
 
 Python, Ruby, PHP, curl and many other programs use the OpenSSL library of the system. The new lock came with OpenSSL 3.5. Debian 12 has version 3.0, and Debian 13 has 3.5.
 
-In a Dockerfile, change `bookworm` to `trixie`:
+The script can find the change for you. It tries a newer image first, and then it prints the lines to change:
+
+```sh
+sh peek.sh fix Dockerfile
+```
+
+Often, you only change `bookworm` to `trixie`:
 
 ```diff
 -FROM python:3.12-slim-bookworm
@@ -27,6 +34,16 @@ In a Dockerfile, change `bookworm` to `trixie`:
 Your own packages then come from Debian 13 too, so run your tests.
 
 Ubuntu 22.04 and 24.04 have version 3.0 as well, and Ubuntu 26.04 has the new lock.
+
+## Red Hat 9 needs one setting
+
+Red Hat Enterprise Linux 9.9 has the new lock, but it is off. This line switches it on for the whole system. Restart the computer after it:
+
+```sh
+sudo update-crypto-policies --set DEFAULT:PQ
+```
+
+We tried it in the official `ubi9` image on 24 December 2026. Before the line, `ssh`, `git`, `curl`, `openssl` and `python3` got BAD. After it, all five got GOOD. In the `ubi10` image, version 10.3, all five got GOOD without a change. [Red Hat explains the setting](https://www.redhat.com/en/blog/whats-new-post-quantum-cryptography-rhel-101).
 
 ## git uses another library on Debian and Ubuntu
 
@@ -48,6 +65,14 @@ If you cannot change the version, put a proxy such as nginx in front, and let th
 ## SSH puts an old lock first
 
 SSH uses the first lock of your list that the server has too. The ssh of macOS 15 has the new lock, but its settings put an old one first.
+
+OpenSSH 10.1 and newer show this warning when a connection uses an old lock:
+
+```
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+```
+
+Then run `sh peek.sh ssh HOST` with the same host. If the server has only old locks, its owner must update it. If your side is the cause, the script shows the line to add. [The OpenSSH team explains the warning](https://www.openssh.com/pq.html).
 
 **The right line depends on your version of ssh.** If ssh does not know a name in the line, it stops. Then you cannot connect at all. So look at your version first, with `ssh -V`:
 
@@ -90,7 +115,21 @@ sh peek.sh run "$(brew --prefix)/opt/curl/bin/curl" https://example.com
 
 - Node.js 20 offers only old locks. Node.js 22, 24 and 26 offer the new one.
 - Go has the new lock [since version 1.24](https://go.dev/doc/go1.24#cryptotlspkgcryptotls).
-- `GODEBUG=tlsmlkem=0` turns it off in Go. Look for that setting if a new version gets BAD.
+
+**Look at your `go.mod` too.** Go keeps the old settings if the `go` line in that file says 1.23 or lower. So an app that you build with the newest Go can still offer only old locks:
+
+| `go.mod` says | An app from Go 1.26 |
+|---|---|
+| `go 1.22` or `go 1.23` | BAD |
+| `go 1.24` or `go 1.26` | GOOD |
+
+We ran each one three times on 24 December 2026. This command changes the line. Then build the app again:
+
+```sh
+go mod edit -go=1.24
+```
+
+`GODEBUG=tlsmlkem=0` also turns the new lock off. Look for that setting if a new version gets BAD.
 
 ## nginx needs OpenSSL 3.5
 

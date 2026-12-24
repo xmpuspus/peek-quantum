@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.3.0
+
+We did not publish version 0.2.0. Its work is in this one.
+
+New checks:
+
+- `sh peek.sh all COMMAND` runs a whole command and shows the connections that it makes, each with its lock.
+- `sh peek.sh fix Dockerfile` tries newer images, checks them, and prints the change.
+- `sh peek.sh a.com b.com c.com` checks many servers at once. You do not need the word `server`.
+- `sh peek.sh list FILE` checks a list of servers and images, for a dated record. You can accept a known BAD until a day.
+- `sh peek.sh csv FILE` writes the answers of a list as a table for a spreadsheet.
+
+AI assistants can run the checks. There is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
+
+Better answers:
+
+- A BAD for SSH shows a line for your settings that the script tried on your computer.
+- A BAD for the tools in an image shows the command that looks for a newer one.
+- The check of a server sends a first message as long as the one of a real program. Some network devices drop a long one, and then you get STOP.
+- The script reads the answers of servers more strictly, and it knows seven more locks from drafts.
+- The fixes have a line for Red Hat 9, and they explain the new warning of OpenSSH.
+- Java images without a compiler get an answer now, and not STOP.
+- The text fits a small window, and STOP is easy to see on a white one.
+- The GitHub Action has the inputs `all` and `list`, and it writes the answers on the summary page.
+
+Repaired:
+
+- The page with fixes had an SSH line that stopped `ssh` on Ubuntu 20.04 to 24.04 and Debian 12. It has a line for each version now.
+- On a Mac, about 1 of 100 Control-C did not end the script. Now it ends. In its first moments, you can need a second one.
+- An early Control-C could leave a small process or an empty folder behind.
+
+New pages: [40 servers that developers use, and five AI coding agents](survey/README.md).
+
 ## 0.1.0
 
 The first version. One shell file with five checks:
