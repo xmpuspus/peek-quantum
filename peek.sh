@@ -116,12 +116,15 @@ ssh_list_in() { # FILE
 
 # ---- Talking ----
 
-folder() { d=$(mktemp -d "$tmp/XXXXXX") && [ -n "$d" ] || cannot "there is no temporary folder"; }
+folder() { d=$tmp/$(hex -N8 /dev/urandom); mkdir "$d" || cannot "there is no temporary folder"; }
 
 # Run a command. Write its process number to NAME.pid, and make NAME.end when it is over.
 # If we are cleaning up already, do not start it.
 # shellcheck disable=SC2016
 keep() { sh -c 'echo $$ >"$0.pid" && [ ! -e "${0%/*/*}/over" ] && exec "$@"' "$@"; echo $? >"$1.end"; }
+# The same for a part of this script in the background. It can wait for a pipe that nobody opens, and then the cleanup must end it.
+# shellcheck disable=SC2016
+helper() { sh -c 'echo $PPID' >"$1.pid"; [ ! -e "$tmp/over" ]; }
 quit() { [ -e "$1.end" ] || [ ! -s "$1.pid" ] || kill "$(cat "$1.pid")"; } 2>/dev/null
 # The same for the command of the user. It can start more programs, so give all of them one group and stop the group.
 keep_group() {
@@ -149,7 +152,8 @@ end_group() { # NAME
 # Perl comes with macOS, Debian and Ubuntu. Small systems such as Alpine have nc.
 # shellcheck disable=SC2016
 wire='
-  my ($limit, $how, $host, $port, $mark, $family) = @ARGV; my $line; $SIG{PIPE} = "IGNORE"; alarm $limit;
+  my ($script, $limit, $how, $host, $port, $mark, $family) = @ARGV; my $line; $SIG{PIPE} = "IGNORE"; alarm $limit;
+  $SIG{INT} = sub { kill TERM => $script; exit };   # the sh of macOS misses a Control-C now and then
   if ($how eq "listen") {
     my $door = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1) or exit 1;
     open my $file, ">", "$host.new"; print $file $door->sockport; close $file; rename "$host.new", $host;
@@ -171,11 +175,11 @@ wire='
     }
   }'
 connect() { # NAME HOST PORT. It makes the file NAME.up when the server is there
-  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $((wait * 3 + 10)) connect "$2" "$3" "$1.up" "$family"
+  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $$ $((wait * 3 + 10)) connect "$2" "$3" "$1.up" "$family"
   else keep "$1" nc -w 5 "$2" "$3"; fi
 }
 await() { # NAME FILE_FOR_THE_PORT
-  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $((wait * 3 + 10)) listen "$2"; return; fi
+  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $$ $((wait * 3 + 10)) listen "$2"; return; fi
   # Take a number that no other tool has. The file makes it ours.
   tries=0 ours=
   while [ $tries -lt 20 ]; do
@@ -192,7 +196,7 @@ await() { # NAME FILE_FOR_THE_PORT
 talk() ( # HOST PORT READER...
   ulimit -f 128   # a first answer is small, so nobody can fill the disk
   folder; cat >"$d/message"; mkfifo "$d/in"; host=$1 port=$2; shift 2
-  connect "$d/line" "$host" "$port" <"$d/in" >"$d/answer" 2>/dev/null &
+  { helper "$d/caller" && connect "$d/line" "$host" "$port" <"$d/in" >"$d/answer"; : >"$d/caller.end"; } 2>/dev/null &
   exec 3>"$d/in"; cat "$d/message" >&3 2>/dev/null
   i=0
   while [ $i -lt "${wait}0" ]; do
@@ -247,8 +251,9 @@ answer_to() { # HOST PORT new|both. The result is in "answer" and "over"
 # Listen on this computer for one program. As a proxy, first read which server it wants, and say yes.
 listen() { # proxy|direct
   folder; mkfifo "$d/in" "$d/out"; : >"$d/hello"; : >"$d/wants"; cr=$(printf '\r')
-  await "$d/line" "$d/port" <"$d/in" >"$d/out" 2>/dev/null &
+  { helper "$d/door" && await "$d/line" "$d/port" <"$d/in" >"$d/out"; : >"$d/door.end"; } 2>/dev/null &
   {
+    helper "$d/reader" || exit
     ulimit -f 128
     exec 3>"$d/in" <"$d/out"
     if [ "$1" = proxy ]; then
@@ -256,7 +261,7 @@ listen() { # proxy|direct
       while IFS= read -r line && [ -n "${line%"$cr"}" ]; do :; done
       case $(cat "$d/wants") in CONNECT*) printf 'HTTP/1.0 200 OK\r\n\r\n' >&3;; esac
     fi
-    keep "$d/cat" cat >"$d/hello"
+    keep "$d/cat" cat >"$d/hello"; : >"$d/reader.end"
   } 2>/dev/null &
   i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
@@ -550,7 +555,8 @@ check_image() {
 # Stop what still runs, and remove our folder. A helper can write its last line into it at the same moment, so try again.
 # shellcheck disable=SC2329
 clean_up() {
-  [ -n "$tmp" ] || return 0
+  closing=yes; trap '' HUP INT PIPE TERM
+  [ -d "$tmp" ] || return 0
   : >"$tmp/over"
   for name in "$tmp"/*/program.pid; do [ ! -e "$name" ] || end_group "${name%.pid}"; done
   for name in "$tmp"/*/*.pid; do case $name in */program.pid) ;; *) quit "${name%.pid}";; esac; done
@@ -562,11 +568,14 @@ main() {
   unset NO_PROXY no_proxy
   wait=${PEEK_WAIT:-10}   # seconds for each step
   case $wait in ''|0*|*[!0-9]*|?????*) cannot "PEEK_WAIT must be a number of seconds, and less than 10000.";; esac
-  for tool in awk od mktemp mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
+  for tool in awk od mkdir mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
   has_perl=; if perl -MIO::Socket::IP -e 1 2>/dev/null; then has_perl=yes; fi
   [ "$has_perl" ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
-  tmp=''; trap clean_up EXIT; trap 'exit 2' HUP INT PIPE TERM
-  tmp=$(mktemp -d "${TMPDIR:-/tmp}/peek.XXXXXX") && [ -n "$tmp" ] || cannot "there is no temporary folder"
+  # Choose the name first. Then a Control-C cannot leave a folder that we do not know.
+  # The same Control-C can also arrive twice, and the second one must not stop the cleanup.
+  tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
+  tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
+  mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
   image='' box='' gentle='' proxy='' family=any
   [ $# -gt 0 ] || check_computer
   case $1 in

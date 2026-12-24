@@ -504,12 +504,12 @@ class Everywhere(Case):
 
     def test_missing_parts(self):
         self.check("STOP", self.peek("server", "x", path=self.path()), "no Perl and no nc")
-        for tool in "awk", "od", "mktemp", "mkfifo":
+        for tool in "awk", "od", "mkdir", "mkfifo":
             with self.subTest(tool):
                 path = self.path("perl")
                 os.remove(f"{path}/{tool}")
                 self.check("STOP", self.peek("server", "x", path=path), f"this computer has no {tool}.")
-        self.check("STOP", self.peek("server", "x", path=self.path("perl", mktemp="exit 1")), "no temporary folder")
+        self.check("STOP", self.peek("server", "x", path=self.path("perl", mkdir="exit 1")), "no temporary folder")
 
     def test_many_at_once(self):
         first = self.client()
@@ -559,6 +559,48 @@ class Everywhere(Case):
         )
         self.assertEqual(done.stdout, "gave up\n")
 
+    @unittest.skipUnless(shutil.which("perl"), "needs Perl")
+    def test_control_c_that_the_shell_misses(self):
+        def deaf():  # now this shell never hears Control-C, and only the helper in Perl does
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
+
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp"), "PEEK_WAIT": "60"}
+        for check in ("run", "sleep", "60"), ("server", "127.0.0.1:1"):
+            with serve(lambda line: time.sleep(20)) as host:
+                words = [host if word.startswith("127") else word for word in check]
+                run = subprocess.Popen(
+                    ["sh", PEEK, *words], env=env, start_new_session=True, stdout=subprocess.PIPE, preexec_fn=deaf, text=True
+                )
+                time.sleep(2)
+                os.killpg(run.pid, signal.SIGINT)
+                self.assertEqual((run.communicate(timeout=15)[0], run.returncode), ("", 2), check)
+            self.assertEqual(list((self.dir / "tmp").iterdir()), [])
+
+    def test_a_stop_right_after_the_folder(self):
+        path = self.path("perl", mkdir=f'{shutil.which("mkdir")} "$@"; kill -TERM 0')
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp"), "PATH": path}
+        done = subprocess.run(
+            [shutil.which("sh"), PEEK, "run", "true"],
+            env=env,
+            start_new_session=True,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual((done.returncode, done.stdout, list((self.dir / "tmp").iterdir())), (2, "", []))
+
+    def test_no_helper_waits_for_ever(self):
+        # Nobody opens the other end of this pipe.
+        script = PEEK.read_text().removesuffix('main "$@"\n')
+        steps = """tmp=$PWD/t; mkdir -p t/x; mkfifo t/x/in; [ $1 = early ] || : >t/over
+        { helper t/x/a || exit; echo waits; exec 3>t/x/in; } & sleep 1; clean_up; wait; ls t 2>/dev/null; echo over"""
+        for when, want in ("early", "waits\nover\n"), ("late", "over\n"):
+            done = subprocess.run(
+                ["sh", "-c", script + steps, "sh", when], cwd=self.dir, capture_output=True, text=True, timeout=20, check=False
+            )
+            self.assertEqual(done.stdout, want, done.stderr)
+
     def test_stop_with_control_c(self):
         """At any moment, also while the script starts the command."""
 
@@ -573,7 +615,12 @@ class Everywhere(Case):
             run = subprocess.Popen(command, env=env, start_new_session=True, stdout=subprocess.DEVNULL, preexec_fn=listen)
             time.sleep(moment)
             os.killpg(run.pid, signal.SIGINT)
-            return run.wait(20)
+            try:
+                return run.wait(4)
+            except subprocess.TimeoutExpired:
+                # In its first moments, the sh of macOS can miss one. A person then presses it again.
+                os.killpg(run.pid, signal.SIGINT)
+                return run.wait(20)
 
         with ThreadPoolExecutor(4) as pool:
             codes = list(pool.map(one, [0.05 * n for n in range(1, 25)]))
