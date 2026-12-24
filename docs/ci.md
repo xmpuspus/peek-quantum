@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t my-app .
-      - uses: xmpuspus/peek-quantum@v0.3.0
+      - uses: xmpuspus/peek-quantum@v0.3.1
         with:
           image: my-app
           run: python -c "import requests; requests.get('https://example.com')"
@@ -26,7 +26,7 @@ Leave out `run` to check the tools in the image, such as `python3` or `curl`. Th
 With `all`, a command runs to its end, and you see the connections that it makes:
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.3.0
+      - uses: xmpuspus/peek-quantum@v0.3.1
         with:
           all: npm ci
 ```
@@ -35,7 +35,7 @@ With `all`, a command runs to its end, and you see the connections that it makes
 
 The answers are in the log, and on the summary page of the run.
 
-A tag such as `v0.3.0` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
+A tag such as `v0.3.1` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
 
 ## Any build system can run the file
 
@@ -104,7 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: xmpuspus/peek-quantum@v0.3.0
+      - uses: xmpuspus/peek-quantum@v0.3.1
         with:
           list: locks.txt
 ```

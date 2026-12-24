@@ -16,7 +16,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.3.0, MIT License
+# Version 0.3.1, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -582,7 +582,8 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
     exit
   fi
-  [ $# -gt 0 ] || unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+  # A tool can have a proxy in its own settings too, such as http.proxy of git. It must come to us and not go there.
+  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; export NO_PROXY="$here" no_proxy="$here"; }
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in

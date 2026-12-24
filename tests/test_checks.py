@@ -1573,6 +1573,18 @@ class Tools(Case):
             self.assertRegex(line, r"127\.0\.0\.1:\d+")
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
+    def test_a_proxy_in_the_settings_of_a_tool(self):
+        seen = []
+        with serve(lambda line: seen.append(line.recv(99))) as proxy:
+            self.write("gitconfig", f"[http]\n\tproxy = http://{proxy}\n")
+            self.write(".curlrc", f"proxy = http://{proxy}\n")
+            self.write(".wgetrc", f"https_proxy = http://{proxy}\n")
+            done = self.peek(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "gitconfig"), wait=5)
+        self.assertEqual(seen, [], "the proxy must not hear from us")
+        for tool in "git", "curl", "wget":
+            if shutil.which(tool):
+                self.assertRegex(done.stdout, rf"(?m)^  (GOOD|BAD) +{tool} ")
+
     def test_image(self):
         # A stand-in for docker: it drops its own words, and runs the command here.
         docker = r"""

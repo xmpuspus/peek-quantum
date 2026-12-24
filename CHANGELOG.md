@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1
+
+- The check of this computer works also if `git`, `curl` or `wget` has a proxy in its own settings, as on many company computers. Before, the tool asked that proxy, and the answer was STOP.
+
 ## 0.3.0
 
 We did not publish version 0.2.0. Its work is in this one.
