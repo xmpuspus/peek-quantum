@@ -303,7 +303,7 @@ catch() { # COMMAND...
     word=$1; shift; n=$((n - 1))
     case $box:$word in
       ?*:@settings@)
-        echo "peek-$$-${d##*/}" >"$d/box"; set -- "$@" --name "peek-$$-${d##*/}" -e "NO_PROXY=$around" -e "no_proxy=$around"
+        echo "peek-$$-${d##*/}" >"$d/box"; set -- "$@" --name "peek-$$-${d##*/}" -e NO_PROXY= -e no_proxy=
         for name in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; do set -- "$@" -e "$name=$proxy"; done
         [ -z "$proxy" ] || set -- "$@" -e NODE_USE_ENV_PROXY=1 -e "JAVA_TOOL_OPTIONS=$java";;
       *) set -- "$@" "$word";;
@@ -582,15 +582,15 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
     exit
   fi
-  # A tool can have a proxy in its own settings too, such as http.proxy of git. It must come to us and not go there.
-  around=$here   # "catch" gives it to a container
+  # A tool can have a proxy in its own settings too. It must come to us and not go there, so four tools get a switch below.
+  # wget starts twice if it must: BusyBox does not know --no-proxy, and it does not read a settings file.
   [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; export NO_PROXY="$here" no_proxy="$here"; }
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in
-    git) set -- "$@" git ls-remote "https://$to/x";;
+    git) set -- "$@" git -c http.proxy= ls-remote "https://$to/x";;
     curl) set -- "$@" curl -sk --noproxy "$here" -m 5 "https://$to/";;
-    wget) set -- "$@" wget -q -T 5 -O /dev/null "https://$to/";;
+    wget) set -- "$@" sh -c 'wget --no-proxy "$@" || wget "$@"' sh -q -T 5 -O /dev/null "https://$to/";;
     openssl) set -- "$@" openssl s_client -connect "$to";;
     python3) set -- "$@" python3 -c "import urllib.request as r; r.urlopen('https://$to/', timeout=5)";;
     node) set -- "$@" node -e "require('https').get('https://$to/').on('error', () => {})";;
@@ -1053,7 +1053,7 @@ main() {
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
-  image='' box='' gentle='' proxy='' around='' platform='' csv='' lost='' family=any
+  image='' box='' gentle='' proxy='' platform='' csv='' lost='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in

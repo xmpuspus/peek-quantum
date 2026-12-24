@@ -14,7 +14,7 @@
 A good line follows these rules:
 
 - It works offline and does not need an account.
-- It does not go to a proxy, even if the settings of the tool have one. Most tools obey `NO_PROXY`, which the script sets.
+- It does not go to a proxy, even if the settings of the tool have one. Give it the switch for that, such as `--noproxy` of `curl`.
 - It does not change a file or a setting of the user.
 - It uses the library that people use in their own programs.
 - It ends by itself after a few seconds.

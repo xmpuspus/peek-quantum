@@ -1530,10 +1530,11 @@ class Tools(Case):
         self.assertIn("puts an old one first", done.stdout)
 
     def test_all_good(self):
-        fakes = self.tools(curl=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
+        fakes = self.tools(curl=(NEW, OLD), wget=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
+        fakes["wget"] = f'[ "$1" != --no-proxy ] || exit 1\n{fakes["wget"]}'  # as BusyBox does
         path = self.path("perl", "nc", **fakes)
         done = self.peek(path=path, wait=5, HOME=str(self.dir))
-        self.check("GOOD", done, "2 of 2 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
+        self.check("GOOD", done, "3 of 3 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
         self.assertNotIn(str(self.dir), done.stdout, "a screenshot must not show the name of the user")
 
     def test_one_unknown_tool_is_not_good(self):
@@ -1564,13 +1565,13 @@ class Tools(Case):
     def test_it_stays_on_this_computer(self):
         """Every address that a tool gets is this computer."""
         names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
-        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}}" >>{self.dir}/asked')
-        fakes["keytool"] = f'echo "java $*" >>{self.dir}/asked; exit 1'  # it comes with every java
+        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}} $NO_PROXY" >>{self.dir}/asked')
+        fakes["keytool"] = f'echo "java $* $NO_PROXY" >>{self.dir}/asked; exit 1'  # it comes with every java
         self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
         asked = (self.dir / "asked").read_text().splitlines()
         self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
         for line in asked:
-            self.assertRegex(line, r"127\.0\.0\.1:\d+")
+            self.assertRegex(line, r"127\.0\.0\.1:\d+.* 127\.0\.0\.1$")
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
     def test_a_proxy_in_the_settings_of_a_tool(self):
@@ -1578,13 +1579,13 @@ class Tools(Case):
         kube = "clusters: [{name: c, cluster: {proxy-url: 'http://PROXY'}}]\ncontexts: [{name: c, context: {cluster: c}}]\n"
         seen = []
         with serve(lambda line: seen.append(line.recv(99))) as proxy:
-            # A company often gives a list of exceptions too, and this computer is not in it.
+            # A company often gives a user name or a list of exceptions too, and this computer is not in the list.
             self.write(".curlrc", f"proxy = http://{proxy}\nnoproxy = example.com\n")
             settings = {
                 "HOME": str(self.dir),
                 "CURL_HOME": str(self.dir),
-                "GIT_CONFIG_GLOBAL": self.write("gitconfig", f"[http]\n\tproxy = http://{proxy}\n"),
-                "WGETRC": self.write("wgetrc", f"https_proxy = http://{proxy}\nno_proxy = example.com\n"),
+                "GIT_CONFIG_GLOBAL": self.write("gitconfig", f"[http]\n\tproxy = http://employee@{proxy}\n"),
+                "WGETRC": self.write("wgetrc", f"https_proxy = http://{proxy}\nno_proxy =\n"),
                 "KUBECONFIG": self.write("kube", kube.replace("PROXY", proxy) + "current-context: c\n"),
             }
             here = self.peek(**settings, wait=10)
@@ -1608,7 +1609,7 @@ case $1 in
     echo "${HTTPS_PROXY:-none}" >>DIR/docker-proxy; unset HTTPS_PROXY https_proxy JAVA_TOOL_OPTIONS
     while :; do case $1 in --rm|--init) shift;; --network) shift 2;; --name) echo "$2" >>DIR/names; shift 2;; -e) export "$2"; shift 2;;
       --entrypoint) entry=$2; shift 2;; *) break;; esac; done
-    image=$1; shift; echo "$JAVA_TOOL_OPTIONS $no_proxy" >>DIR/java; echo "$https_proxy" >>DIR/container-proxy
+    image=$1; shift; echo "$JAVA_TOOL_OPTIONS" >>DIR/java; echo "$https_proxy" >>DIR/container-proxy
     [ "$image" != bare ] || { echo "no sh in here" >&2; exit 127; }
     [ "$image" != liar ] || { echo "../../oops"; echo oops; exit; }
     exec $entry "$@";;
@@ -1632,7 +1633,7 @@ esac"""
         with serve(picks(NEW)) as host:
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
-            done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own, around="secret")
+            done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own)
             self.check("GOOD", done, "has-tools and 127.0.0.1 use the new lock")
             # With a remote Docker, the docker command itself uses a proxy. We must not catch that one.
             self.assertEqual((self.dir / "docker-proxy").read_text().split()[-1], own)

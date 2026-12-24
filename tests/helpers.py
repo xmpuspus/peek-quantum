@@ -190,7 +190,7 @@ class Case(unittest.TestCase):
         return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
 
     def peek(self, *args, shell="sh", path=None, wait=2, stdin=None, script=PEEK, **env):
-        clean = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and k != "JAVA_TOOL_OPTIONS"}
+        clean = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and k not in ("JAVA_TOOL_OPTIONS", "DOCKER_HOST")}
         clean |= {"TMPDIR": str(self.dir / "tmp"), "PEEK_WAIT": str(wait), **env}
         if path:
             clean["PATH"] = path
