@@ -1,5 +1,6 @@
 """The five checks, against servers and programs on this computer. Some of them are broken, slow or dishonest."""
 
+import contextlib
 import os
 import re
 import shutil
@@ -53,7 +54,7 @@ class Server(Case):
             rows = [line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "127.0.0.1" in line]
             self.assertEqual(rows, ["GOOD", "BAD", "GOOD"], "in the order of the words")
             self.check(
-                "BAD", done, "1 of 4 servers use an old lock.", "I could not check 1 of them.", '  STOP  "-x" is not a server address'
+                "BAD", done, "1 of 4 servers uses an old lock.", "I could not check 1 of them.", '  STOP  "-x" is not a server address'
             )
             self.check("GOOD", self.peek(new, new), "all 2 servers use the new lock.")
             self.check("GOOD", self.peek("server", *[new] * 19), "all 19 servers")
@@ -446,14 +447,24 @@ class Whole(Case):
         client = " ".join(map(str, self.client(hello(groups))))
         return self.peek("all", "sh", "-c", "; ".join(f"{client} {h} {self.dir}/first 2>/dev/null" for h in hosts) + after)
 
+    def gone(self, text):
+        """Soon, there is no program with this text in its command. A busy computer needs more time."""
+        for _ in range(60):
+            left = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True, check=True).stdout.splitlines()
+            left = [line for line in left if text in line]
+            if not left:
+                return
+            time.sleep(0.5)
+        self.fail(f"still there: {left}")
+
     def test_each_connection_gets_a_line(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
             done = self.both(new, new, old)
-            self.check("BAD", done, "sh made 3 connections:", "1 of 3 connections use an old lock or none.")
+            self.check("BAD", done, "sh made 3 connections:", "1 of 3 connections uses an old lock or none.")
             self.assertRegex(done.stdout, rf"  GOOD  \S+ +{new} +X25519MLKEM768, 2 times\n")
             self.assertRegex(done.stdout, rf"  BAD   \S+ +{old} +X25519, server side\n")
             self.assertEqual(done.stdout.count("got b"), 3, "the command must get its answers")
-            self.check("GOOD", self.both(new), "sh made 1 connection:", "every connection that I saw", "I cannot see a service")
+            self.check("GOOD", self.both(new), "sh made 1 connection:", "every connection that I saw", "I can miss a program")
             self.check("BAD", self.both(new, groups=(OLD,)), "X25519, program side\n")
             # Many at the same time: each one gets the name of its program, so they stay in one line.
             many = f"for n in 1 2 3 4 5 6 7 8 9; do {' '.join(map(str, self.client()))} {new} {self.dir}/first >/dev/null & done; wait"
@@ -483,16 +494,87 @@ class Whole(Case):
         with socket.create_server((here, 0)) as door:
             port = door.getsockname()[1]
             direct = self.write(
-                "direct.py", f"import socket, time\ntime.sleep(2)\ns = socket.create_connection(('{here}', {port}))\ntime.sleep(2)\n"
+                "direct.py", f"import socket, time\ntime.sleep(4)\ns = socket.create_connection(('{here}', {port}))\ntime.sleep(4)\n"
             )
             # The program has its own session, and when it connects, the one that started it is gone.
-            start = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '{direct}'], start_new_session=True); time.sleep(1)"
+            start = f"import subprocess, sys, time; subprocess.Popen([sys.executable, '{direct}'], start_new_session=True); time.sleep(3)"
             with serve(picks(NEW, OLD)) as new:
                 again = " ".join(map(str, self.client()))
-                command = f'{sys.executable} -c "{start}"; sleep 2.5; {again} {new} {self.dir}/first'
+                command = f'{sys.executable} -c "{start}"; sleep 4; {again} {new} {self.dir}/first'
                 done = self.peek("all", "sh", "-c", command)
         self.check("STOP", done, "I could not check 1 of 2 connections.")
         self.assertRegex(done.stdout, rf"  STOP  \S+ +{here}:{port} +went around me\n")
+
+    def test_plain_requests_stay_apart(self):
+        # Server A ignores "Connection: close". The program then sends a request for B, with a password, on the same line.
+        seen = {"a": b"", "b": b""}
+
+        def plain(name):
+            def answer(line):
+                line.settimeout(3)
+                with contextlib.suppress(OSError):
+                    while data := line.recv(9999):
+                        seen[name] += data
+                        if data.endswith((b"\r\n\r\n", b"end")):
+                            line.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+            return answer
+
+        script = self.write(
+            "plain.py",
+            """
+import os, socket, sys, time
+host, port = os.environ["http_proxy"][7:].split(":")
+a, b, kind = sys.argv[1:]
+line = socket.create_connection((host, int(port)))
+line.settimeout(5)
+if kind == "two":
+    line.sendall(f"GET http://{a}/one HTTP/1.1\\r\\nHost: {a}\\r\\n\\r\\n".encode())
+    print("first", b"ok" in line.recv(999))
+    time.sleep(0.3)
+    try:
+        line.sendall(f"GET http://{b}/two HTTP/1.1\\r\\nHost: {b}\\r\\nAuthorization: my-password\\r\\n\\r\\n".encode())
+        print("second", line.recv(999))
+    except OSError:
+        print("second", b"")
+else:
+    size = "Content-Length: 19" if kind == "length" else "Transfer-Encoding: chunked"
+    line.sendall(f"POST http://{a}/pay HTTP/1.1\\r\\nHost: {a}\\r\\n{size}\\r\\n\\r\\n".encode())
+    time.sleep(0.2)
+    line.sendall(b"card=1234, then ")
+    time.sleep(0.2)
+    line.sendall(b"end")
+    print("answer", b"ok" in line.recv(999))
+""",
+        )
+        with serve(plain("a")) as a, serve(plain("b")) as b:
+            done = self.peek("all", sys.executable, script, a, b, "two")
+            self.check("BAD", done, "first True\n", "second b''\n", "no lock, plain HTTP")
+            time.sleep(0.5)
+            self.assertIn(b"GET /one HTTP/1.1", seen["a"])
+            self.assertNotIn(b"my-password", seen["a"], "A must not get the request for B")
+            for kind in "length", "chunked":
+                seen["a"] = b""
+                look = f'{sys.executable} {script} {a} {b} {kind}; grep -rl card= "$TMPDIR" || echo "not on the disk"'
+                self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
+                self.assertTrue(seen["a"].endswith(b"card=1234, then end"), seen["a"])
+
+    def test_programs_in_the_background(self):
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            # The command ends first. The program that it left behind still gets its connection, and a line in the table.
+            done = self.peek("all", "sh", "-c", f"(sleep 1.5; {client} {new} {self.dir}/first >{self.dir}/got) &", wait=20)
+            self.check("GOOD", done, "sh made 1 connection:")
+            self.assertIn("got b", (self.dir / "got").read_text())
+            marker = f"{time.time_ns() % 10**9}"
+            done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; sleep 47.{marker} >/dev/null 2>&1 &", wait=1)
+            self.check("STOP", done, "sh ended, but a program that it started still runs")
+        subprocess.run(["pkill", "-f", f"sleep 47.{marker}"], check=False)
+
+    def test_not_tls_inside_a_tunnel(self):
+        with serve(always(b"hello from a server\n")) as host:
+            done = self.peek("all", *self.client(b"my-password in plain text"), host, self.dir / "first")
+            self.check("STOP", done, "could not tell")
 
     def test_stopping_a_whole_command(self):
         env = {**os.environ, "TMPDIR": str(self.dir / "tmp")}
@@ -523,9 +605,7 @@ class Whole(Case):
         run.terminate()
         self.assertEqual(run.communicate(timeout=10)[0], "")
         self.assertEqual(run.returncode, 2)
-        time.sleep(2.5)
-        left = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True, check=True).stdout
-        self.assertNotIn(marker, left)
+        self.gone(marker)
         self.assertEqual(list((self.dir / "tmp").iterdir()), [])
 
     def test_a_command_can_read_what_a_person_types(self):
@@ -541,9 +621,7 @@ class Whole(Case):
             time.sleep(1.5)
             os.kill(run.pid, how)
             run.wait(20)
-            time.sleep(2.5)
-            left = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True, check=True).stdout
-            self.assertNotIn(str(self.dir), left, how)
+            self.gone(str(self.dir))
 
     def test_big_answers_stay_the_same(self):
         data = os.urandom(3_000_000)
@@ -636,9 +714,30 @@ class Fix(Case):
             "old system:\n  line 4:RUN echo deb x bookworm main >>/etc/apt/sources.list\n  line 5:RUN apt-get install -y python3.11 git\n",
             seen,
         )
+        # Only the whole name changes. Nobody tried the others, and an old checksum would bring the old image back.
+        self.write(
+            "Dockerfile",
+            "FROM python:3.12-bookworm AS a\nFROM --platform=linux/arm64 python:3.12-bookworm\n"
+            "COPY --from=python:3.12-bookworm,x /a /a\nCOPY --from=a /b /b\n"
+            "RUN python <<END\nfrom redis import Redis\nEND\n",
+        )
+        seen = self.inside(steps)
+        for line in (
+            "FROM python:3.12-trixie AS a",
+            "FROM --platform=linux/arm64 python:3.12-trixie",
+            "COPY --from=python:3.12-trixie,x /a /a",
+        ):
+            self.assertIn(f"\n+{line}\n", seen)
+        self.assertNotIn("redis:", seen)
+        self.assertIn("BAD: 1 of 1 images has an old lock.", seen)
+        pinned = "python:3.12-bookworm@sha256:abc"
+        self.write("Dockerfile", f"FROM python:3.12-bookworm\nFROM python:3.12-bookworm-extra\nFROM {pinned}\n")
+        only = steps.replace("case $1 in", "case $1 in *extra|*@*) echo 'STOP: x';;", 1)
+        seen = self.inside(only)
+        self.assertIn(f"-FROM python:3.12-bookworm\n+FROM python:3.12-trixie\n FROM python:3.12-bookworm-extra\n FROM {pinned}\n", seen)
         self.write("Dockerfile", "FROM own/app:1\n")
         self.assertIn(
-            "I do not know a newer name for this image.\n\nBAD: 1 of 1 images have an old lock.\n  I did not change", self.inside(steps)
+            "I do not know a newer name for this image.\n\nBAD: 1 of 1 images has an old lock.\n  I did not change", self.inside(steps)
         )
 
 
@@ -1036,7 +1135,7 @@ esac""".replace("DIR", str(self.dir))
             "GOOD  curl",
             "GOOD  ssh",
             "BAD   git",
-            "1 of 3 tools in has-tools use an old lock.",
+            "1 of 3 tools in has-tools uses an old lock.",
             "not your app",
             "sh peek.sh fix has-tools",
         )

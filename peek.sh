@@ -13,8 +13,7 @@
 #   sh peek.sh list FILE         one check on each line
 #
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
-# not tell (exit 2). To give a slow program more time than
-# 10 seconds, set PEEK_WAIT=60.
+# not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
 # Version 0.2.0, MIT License
 # https://github.com/xmpuspus/peek-quantum
@@ -33,6 +32,7 @@ can open it later."
 paint() { if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;%sm%s\033[0m' "$1" "$2"; else printf %s "$2"; fi; }
 word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 35 STOP;; esac; }
 tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '%s\n' "$line" | sed 's/^/  /'; done; } | tr -cd '\012\040-\176'; }   # without control codes
+s() { [ "$1" != 1 ] || echo s; }   # 1 server uses, 2 servers use
 first_line() { awk 'NR == 1 { print substr($0, 1, 200) }'; }
 good() { tell GOOD "$@"; exit 0; }
 bad() { tell BAD "$@"; exit 1; }
@@ -326,7 +326,7 @@ check_server() {
   [ "$(lock_age "$answer")" = new ] || answer_to "$host" "$port" both
   case $(lock_age "$answer") in
     new) good "$host accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
-    old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Fixes: $fixes";;
+    old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Only its owner can change that." "If it is yours: $fixes";;
   esac
   cannot "$host did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
 }
@@ -367,7 +367,7 @@ check_many() { # FILE WHAT
   echo
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
   what=$1; shift
-  [ $old = 0 ] || bad "$old of $all $what use an old lock." "$@" "$later" "Fixes: $fixes"
+  [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock." "$@" "$later" "Fixes: $fixes"
   [ $unknown = 0 ] || cannot "I could not check $unknown of $all $what."
   [ $accepted = 0 ] || good "$((all - accepted)) of $all $what use the new lock. You accepted the other $accepted."
   good "all $all $what use the new lock."
@@ -577,7 +577,7 @@ check_tools() { # WHAT ADDRESS_OF_THIS_COMPUTER LIST PREFIX...
   [ $all -gt 0 ] || cannot "I could not check any tool $what." "Give me a command, for example: sh peek.sh run curl https://example.com"
   if [ $unknown = 0 ]; then set --; else set -- "I could not check $unknown more."; fi
   how="Fixes: $fixes"; [ -z "$image" ] || how="To try a newer image: sh peek.sh fix $image"
-  [ $old = 0 ] || bad "$old of $all tools $what use an old lock." "$@" "$later" "$how"
+  [ $old = 0 ] || bad "$old of $all tools $what use$(s $old) an old lock." "$@" "$later" "$how"
   [ $unknown = 0 ] || cannot "$all tools $what offer the new lock, but I could not check $unknown more."
   good "$all of $all tools $what offer the new lock."
 }
@@ -634,14 +634,21 @@ check_image() {
 # It has no key, so it cannot open a connection. Each direction has its own process, so a slow side blocks nobody.
 # shellcheck disable=SC2016
 relay='
-  my ($dir, $script) = @ARGV; my $n = 0; my %family = ($script => 1); setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
+  my ($dir, $script) = @ARGV; my $n = 0; my $port; my %family; my $group = getpgrp; setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
   sub note { open my $file, ">>", "$dir/$_[0]" or exit 1; binmode $file; print $file $_[1]; close $file }
   sub text { open my $file, "<", $_[0] or return ""; local $/; <$file> }
   # Find each program that the command started, also one that left its group or its parent. We remember the ones that we saw.
+  # On Linux, each of them has the address of this proxy in its settings (environ).
+  # On a Mac, a program without its parent still has the group of this script. "others" had that group before we started.
+  sub all { -r "/proc/self/stat" ? map { text($_) =~ /^(\d+) \(.*\) \S (\d+) (\d+)/s ? [$1, $2, $3] : () } glob "/proc/[0-9]*/stat"
+    : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=` }
+  my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
   sub grow {
-    my @all = -r "/proc/self/stat" ? map { text($_) =~ /^(\d+) \(.*\) \S (\d+) (\d+)/s ? [$1, $2, $3] : () } glob "/proc/[0-9]*/stat"
-      : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=`;
-    my %here = map { $_->[0] => 1 } @all; delete @family{grep !$here{$_}, keys %family};
+    my @all = all(); my %here = map { $_->[0] => $_->[2] } @all; my $command = text("$dir/command"); $family{$command} = 1 if $command;
+    for (@all) { my ($pid, $parent, $its) = @$_; next if $family{$pid};
+      $family{$pid} = 1 if -r "/proc/self/environ" ? text("/proc/$pid/environ") =~ /=http:\/\/127\.0\.0\.1:$port\0/
+        : $its == $group && !$others{$pid} && ($here{$parent} || 0) != $group }
+    delete @family{grep !$here{$_}, keys %family};
     for (my $old = -1; $old != keys %family;) { $old = keys %family; for (@all) { $family{$_->[0]} = 1 if $family{$_->[1]} && $_->[2] != getpgrp } } }
   # List open connections of this computer: the program, its number, its own port, and the address of the other side.
   sub lines {
@@ -658,16 +665,18 @@ relay='
       push @found, [$c, $pid, hex((split ":", $w[1])[1]), "$a:" . hex $p] }
     @found }
   my $door = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 128) or exit 1;
-  note("port.new", $door->sockport); rename "$dir/port.new", "$dir/port";
+  $port = $door->sockport; note("port.new", $port); rename "$dir/port.new", "$dir/port";
   my $watch = fork;
   if (!$watch) {                                                             # look all the time for programs that go around us
-    my %seen; close $door;
+    my %seen; my $turn = 0; close $door;
     # The script ended early. Then the command and its programs must end too.
-    my $end = sub { my @left = grep $_ != $script, keys %family; kill TERM => @left; sleep 1; kill KILL => @left, -getpgrp };
+    my $end = sub { grow(); my @left = keys %family; kill TERM => @left; sleep 1; kill KILL => @left, -getpgrp };
     $SIG{TERM} = $end;
     while (1) {
-      grow(); $end->() if !-d $dir || !$family{$script};
-      for (lines("-a", "-i", "-p", join ",", keys %family)) { my ($c, $pid, $from, $to) = @$_;
+      grow(); $end->() if !-d $dir || !kill 0, $script;
+      # Tell the script how often we looked, and how many programs still run.
+      unlink "$dir/turn.new"; note("turn.new", ++$turn . " " . keys(%family) . "\n"); rename "$dir/turn.new", "$dir/turn";
+      for (!%family ? () : lines("-a", "-i", "-p", join ",", keys %family)) { my ($c, $pid, $from, $to) = @$_;
         next if !$family{$pid} || $seen{"$c $to"}++ || $to =~ /^(127\.|\[::1\]|\[(0000:){7}0001\]|.*:53$)/;
         note("around", "STOP\t$c\t$to\twent around me\n") }
       select undef, undef, undef, 0.05 } }
@@ -686,9 +695,15 @@ relay='
     if ($tunnel) { syswrite $in, "HTTP/1.1 200 OK\r\n\r\n" }
     else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Proxy-)?Connection:[^\r]*}{}gi;
       $head =~ s{\r\n}{\r\nConnection: close\r\n}; syswrite $out, $head }
+    # In plain HTTP, pass on only the body that belongs to this request. The next request can be for another server.
+    my $body = $head =~ /\r\nTransfer-Encoding:/i ? 1e18 : $head =~ /\r\nContent-Length: *(\d+)/i ? $1 : 0;
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
-    while (sysread $from, my $bytes, 65536) {                                # after the first answer, keep nothing of the program
-      if ($kept < 70000 && ($back || !-e "$dir/$id.answer")) { note("$id.$name", $bytes); $kept += length $bytes }
+    while (sysread $from, my $bytes, 65536) {
+      if (!$tunnel && !$back && (($body -= length $bytes) < 0 || $bytes =~ m{^[A-Z]+ http://})) { kill KILL => getppid; exit }
+      # Keep only the first messages of TLS, and never plain text.
+      if ($tunnel && $kept < 70000 && ($back || !-e "$dir/$id.answer")) {
+        $bytes =~ /^\x16/ || $kept || $back or note("$id.$name", "?"), $kept = 70000;
+        if ($kept < 70000) { note("$id.$name", $bytes); $kept += length $bytes } }
       my $sent = 0; while ($sent < length $bytes) { $sent += (syswrite $dest, $bytes, length($bytes) - $sent, $sent) || last }
     }
     shutdown $dest, 1; exit
@@ -709,10 +724,18 @@ check_all() { # COMMAND...
     export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 NODE_USE_ENV_PROXY=1
     export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$port -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=$port"
     # In the background, a command does not hear Control-C. Switch that on again.
-    exec perl -e '$SIG{INT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or print STDERR "$ARGV[0]: $!\n"; exit 127' "$@"
+    exec perl -e 'open my $file, ">", shift; print $file $$; close $file; $SIG{INT} = "DEFAULT";
+      exec { $ARGV[0] } @ARGV or print STDERR "$ARGV[0]: $!\n"; exit 127' "$d/command" "$@"
   ) <&3 3<&- & command=$!
   while :; do code=0; wait $command || code=$?; kill -0 $command 2>/dev/null || break; done
-  sleep 0.5; quit_group "$d/line" KILL
+  # Look at least two more times. If a program of the command still runs in the background, give it some time to end.
+  i=0 first='' running=0
+  while [ $i -lt "${wait}0" ] && [ -z "$stopped" ]; do
+    read -r turn running 2>/dev/null <"$d/turn" || turn=0
+    [ "$first" ] || first=$turn; [ "$turn" -lt $((first + 2)) ] || [ "$running" != 0 ] || break
+    sleep 0.1; i=$((i + 1))
+  done
+  quit_group "$d/line" KILL
 
   # One line for each connection: the word, the program, the server and its lock. Then count the same lines.
   : >>"$d/around"; for to in "$d/around" "$d"/*.to; do
@@ -741,11 +764,12 @@ check_all() { # COMMAND...
     printf '%s\n' "$rest" | awk -F '\t' -v n="$times" '{ printf "  %-15s %-28s %s%s\n", $1, $2, $3, (n > 1 ? ", " n " times" : "") }'
   done <"$d/table"
   echo
-  [ "$old" = 0 ] || bad "$old of $all connections use an old lock or none." "$later" "Fixes: $fixes"
+  [ "$old" = 0 ] || bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
   [ -z "$stopped" ] || cannot "you stopped $name, so I may not have seen everything."
   [ "$code" = 0 ] || cannot "$name ended with code $code, so I may not have seen everything."
+  [ "$running" = 0 ] || cannot "$name ended, but a program that it started still runs, so I may not have seen everything."
   [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
-  good "every connection that I saw uses the new lock." "I cannot see a service that already runs, such as Docker."
+  good "every connection that I saw uses the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
 }
 
 # ---- A fix that we tried ----
@@ -757,6 +781,7 @@ images_in() { # DOCKERFILE
   { line = $0; sub(/\r$/, "", line); n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
   key == "ARG" && !from { at = index(w[i + 1], "="); if (at) { v = substr(w[i + 1], at + 1); gsub(/["\047]/, "", v); value[substr(w[i + 1], 1, at - 1)] = v } }
   key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++); name = w[i]
+    if (w[i + 1] != "" && toupper(w[i + 1]) != "AS") next                    # a line of Python, such as: from redis import Redis
     while (match(name, /\$([{][A-Za-z0-9_]+(:-[^}]*)?[}]|[A-Za-z0-9_]+)/)) {
       v = substr(name, RSTART + 1, RLENGTH - 1); gsub(/[{}]/, "", v); d = ""
       if ((at = index(v, ":-"))) { d = substr(v, at + 2); v = substr(v, 1, at - 1) }
@@ -802,8 +827,12 @@ check_fix() { # DOCKERFILE|IMAGE
     if [ -z "$best" ]; then fixed=$((fixed + 1)); elif [ ${#best} -lt ${#first} ]; then better=$((better + 1)); fi
     [ "$tried" ] || echo "        I do not know a newer name for this image."
     [ "$new" != "$text" ] || { [ "$best" ] || echo "        Its version is in an ARG line. Change that line by hand."; continue; }
-    [ ! -f "$1" ] || { awk -v old="$text" -v new="$new" '(toupper($1) == "FROM" || /from=/) && (i = index($0, old)) {
-      $0 = substr($0, 1, i - 1) new substr($0, i + length(old)) } { print }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"; }
+    [ ! -f "$1" ] || { awk -v old="$text" -v new="$new" '
+      # Change the whole name only. For "node:20", leave "node:20-alpine" and "node:20@sha256:..." alone.
+      toupper($1) == "FROM" || /from=/ { rest = $0; $0 = ""
+        while ((i = index(rest, old))) { whole = substr(rest, i - 1, 1) ~ /[ \t=]/ && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/
+          $0 = $0 substr(rest, 1, i - 1) (whole ? new : old); rest = substr(rest, i + length(old)) }
+        $0 = $0 rest } { print }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"; }
   done 4<"$tmp/images"
   if [ -f "$1" ] && ! cmp -s "$1" "$tmp/new"; then color=; [ ! -t 1 ] || [ "${NO_COLOR:-}" ] || color=yes
     echo; diff -u "$1" "$tmp/new" | awk -v file="$1" -v color="$color" '
@@ -819,7 +848,7 @@ check_fix() { # DOCKERFILE|IMAGE
   [ $better = 0 ] || set -- "$1" "For $better, a newer one is better, but not GOOD." "$2" "$3"
   [ $fixed = 0 ] || set -- "$1" "For $fixed, a newer one is GOOD." "$2" "$3" ${4+"$4"}
   file=$1; shift
-  [ $olds = 0 ] || bad "$olds of $all images have an old lock." "$@"
+  [ $olds = 0 ] || bad "$olds of $all images $([ $olds = 1 ] && echo has || echo have) an old lock." "$@"
   [ $unknown = 0 ] || cannot "I could not check $unknown of the images."
   good "all images in $file offer the new lock in the tools that I know."
 }

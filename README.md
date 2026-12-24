@@ -2,11 +2,11 @@
 
 **Find the connections that somebody can record today and open later.**
 
-One shell file checks your servers, your Docker images, your SSH, and every connection of a command. That can be `npm install` or an AI coding agent. It tells you which ones still use encryption that a large quantum computer could open. You do not install anything.
+One shell file checks your servers, your Docker images, your SSH, and the connections that a command makes. The command can be `npm install` or an AI coding agent. The script tells you which connections still use encryption that a large quantum computer could open. You do not install anything.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/xmpuspus/peek-quantum/main/peek.sh
-sh peek.sh github.com gitlab.com api.openai.com
+sh peek.sh github.com gitlab.com api.openai.com login.microsoftonline.com
 ```
 
 ![The check of four servers. github.com and the Microsoft sign-in say BAD. gitlab.com and api.openai.com say GOOD.](assets/hero.gif)
@@ -50,20 +50,20 @@ npx made 1 connection:
   GOOD  node            registry.npmjs.org           X25519MLKEM768
 
 GOOD: every connection that I saw uses the new lock.
-  I cannot see a service that already runs, such as Docker.
+  I can miss a program that ignores the proxy, and a service such as Docker.
 ```
 
 We did this with five AI coding agents, each in a clean container with a made-up key:
 
-| Agent | Connections | With an old lock |
-|---|---|---|
-| Claude Code 2.1.357 | 12, to 3 servers | 0 |
-| Codex 0.180.0 | 20, to 4 servers | 2, from `git` to `github.com`. `git` must change first |
-| Copilot CLI 1.0.129 | 10, to 1 server | 9. The server must change |
-| Gemini CLI 0.74.1 | 2, to 2 servers | 0 |
-| OpenCode 1.19.6 | 2, to 2 servers | 0 |
+| Agent | New lock | Old lock | Did not connect |
+|---|---|---|---|
+| Claude Code 2.1.357 | 11 | 0 | 1 |
+| Codex 0.180.0 | 18 | 2, from `git` to `github.com` | 0 |
+| Copilot CLI 1.0.129 | 0 | 9, because of the server `api.github.com` | 1 |
+| Gemini CLI 0.74.1 | 1 | 0 | 1 |
+| OpenCode 1.19.6 | 1 | 0 | 1 |
 
-With a real login, an agent can contact more servers. [See each server](survey/agents.txt), or [run the test yourself](survey/agents.sh).
+An agent that ends can cut its last connection, so the last column can change from run to run. With a real login, an agent can contact more servers. [See each server](survey/agents.txt), or [run the test yourself](survey/agents.sh).
 
 ## It tries the fix before it shows it
 
@@ -116,7 +116,7 @@ This table is about the language in the image, and not about your app. For examp
 
 [The page with fixes](docs/fixes.md) has the line to change for each BAD. For SSH, the script tries a line on your computer first, and then it shows you that line.
 
-## Your command stops at its first message
+## `run` stops your command before it sends data
 
 ![The first message of a program is readable, and it lists the locks. The answer of the server shows the lock that it picks.](assets/how-it-works.png)
 
@@ -126,7 +126,7 @@ The first message of a connection is not encrypted yet. It lists the locks that 
 2. It catches the first message and stops your command there. So your command does not send a password or any data.
 3. It shows the same message to the real server, reads the answer, and hangs up.
 
-So the answer is exact for your program and that server. The script does not contain any encryption code. [Read how it works, byte by byte](docs/how-it-works.md).
+So you see what your own program and that server picked a moment ago. The script does not contain any encryption code. [Read how it works, byte by byte](docs/how-it-works.md).
 
 With `all`, the same proxy lets everything through, and your command does its real work. The proxy cannot open the traffic. It keeps only the first messages, and it deletes them at the end.
 
@@ -157,7 +157,7 @@ You can also copy `peek.sh` into your repo and call it from any build system. [H
 |---|---|
 | Can somebody record this connection and open it later? | Yes |
 | Which side must change, the program or the server? | Yes |
-| Did `all` see every connection? | Nearly. It shows most programs that go around it. A very short connection or a service such as Docker can escape |
+| Did `all` see every connection? | Not always. It shows most programs that go around it. A very short connection, some HTTP/3, or a service such as Docker can escape |
 | Does it stop hackers? | No. We looked at [20 real attacks](https://github.com/xmpuspus/paste-quantum/blob/main/docs/attacks.md), and this check would not have stopped one of them |
 | Is the certificate of the server ready for quantum computers? | No. A recording does not help an attacker there |
 | Does a browser use HTTP/3? Is a VPN safe? Is a stored file safe? | No |
@@ -197,9 +197,9 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 **Is a BAD connection unsafe today?** Not as far as the public knows. The risk is a recording that somebody keeps for years.
 
-**Does anybody really record traffic for this?** We did not find public proof. So ask how long your data must stay secret. If the answer is "ten years", the fix is often one line, and it is cheap.
+**Does anybody really record traffic for this?** We did not find public proof. So ask how long your data must stay secret. If the answer is "ten years", look at [the fixes](docs/fixes.md). Many of them are one line.
 
-**Did AI just weaken the new lock?** In December 2026, AI companies published new attacks on paper. Britain's NCSC [does not see a threat to the ML-KEM of today](https://www.ncsc.gov.uk/news/ncsc-statement-on-recent-post-quantum-cryptography-research). The usual new lock is X25519MLKEM768. It also keeps an old lock beside the new one, and an attacker must break both.
+**Did AI just weaken the new lock?** In December 2026, AI companies published new research against such locks. Britain's NCSC [does not see a threat to the ML-KEM of today](https://www.ncsc.gov.uk/news/ncsc-statement-on-recent-post-quantum-cryptography-research). The usual new lock is X25519MLKEM768. It also keeps an old lock beside the new one, and an attacker must break both.
 
 **Why does github.com say BAD?** On 24 December 2026, it refuses the new lock over HTTPS. It accepts the new lock over SSH, so a `git push` over SSH can use it. [See the one line that you may need](docs/fixes.md#ssh-puts-an-old-lock-first).
 

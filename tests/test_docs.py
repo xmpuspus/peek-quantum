@@ -42,6 +42,29 @@ class Docs(unittest.TestCase):
         used = {v for p in PAGES for v in re.findall(r"xmpuspus/peek-quantum@v([\d.]+)", p.read_text())}
         self.assertEqual(used, {version})
 
+    def test_agent_numbers(self):
+        """The table of AI agents in the README is the list in survey/agents.txt."""
+        seen = {}
+        for part in (ROOT / "survey/agents.txt").read_text().split("== ")[1:]:
+            name, *rows = part.strip().splitlines()
+            count = dict.fromkeys(("GOOD", "BAD", "STOP"), 0)
+            for row in rows:
+                count[row.split()[0]] += int(m[1]) if (m := re.search(r", (\d+) times$", row)) else 1
+            seen[name] = [str(n) for n in count.values()]
+        page = re.findall(r"^\| (\w[\w ]+ \d[\d.]+) \| (\d+) \| (\d+)[^|]* \| (\d+) \|$", (ROOT / "README.md").read_text(), re.M)
+        self.assertEqual({name: numbers for name, *numbers in page}, seen)
+        self.assertEqual(len(seen), 5)
+
+    def test_server_numbers(self):
+        rows = re.findall(r"^  (GOOD|BAD|STOP) +(\S+) accepts", (ROOT / "survey/servers.txt").read_text(), re.M)
+        old = {host for word, host in rows if word == "BAD"}
+        for page in "README.md", "survey/README.md":
+            text = (ROOT / page).read_text()
+            table = re.search(r"\| (?:Servers|Only an old lock) \|\n\|---\|---\|\n((?:\|.*\n)+)", text)[1]
+            self.assertEqual(set(re.findall(r"`([^`]+)`", table)), old, page)
+            self.assertIn(f"{len(rows)} servers", text)
+            self.assertRegex(text, rf"\b{len(rows) - len(old)} (of them )?accept the new lock")
+
     def test_survey_numbers(self):
         rows = list(csv.DictReader((ROOT / "survey/images.csv").read_text().splitlines()))
         answers = {r["image"]: r["answer"] for r in rows if r["tool"] == LANGUAGE[r["image"].split(":")[0]]}

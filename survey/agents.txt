@@ -3,7 +3,7 @@ Checked on 24 December 2026, in node:24-trixie-slim
 == Claude Code 2.1.357
   GOOD  claude          api.anthropic.com            X25519MLKEM768, 9 times
   GOOD  claude          downloads.claude.ai          X25519MLKEM768, 2 times
-  GOOD  claude          http-intake.logs.us5.datadoghq.com X25519MLKEM768
+  STOP  claude          http-intake.logs.us5.datadoghq.com did not connect
 
 == Codex 0.180.0
   BAD   git-remote-http github.com                   P-256, program side, 2 times
