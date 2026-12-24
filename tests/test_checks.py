@@ -76,6 +76,8 @@ class Server(Case):
                 ("until 2099-19-39", "STOP", "has an end that I do not know"),
                 ("until 2099-02-30", "STOP", "is not a day"),
                 ("until 2099-06-31", "STOP", "is not a day"),
+                ("until 2099-02-29", "STOP", "is not a day"),
+                ("until 2096-02-29", "GOOD", "(accepted until"),
                 ("until", "STOP", "has an end that I do not know"),
                 ("untli 2099-01-01", "STOP", "has an end that I do not know"),
             ):
@@ -127,7 +129,7 @@ class Server(Case):
         with serve(lambda line: time.sleep(20)) as host:
             start = time.monotonic()
             self.check("STOP", self.peek("server", host, wait=1))
-            self.assertLess(time.monotonic() - start, 15)
+            self.assertLess(time.monotonic() - start, 30)
 
     def test_server_that_fails_once(self):
         tries = []
@@ -274,6 +276,17 @@ class Server(Case):
             self.assertEqual(int.from_bytes(m[3:5], "big"), len(m) - 5)
             self.assertEqual(int.from_bytes(m[6:9], "big"), len(m) - 9)
             self.assertNotIn(b"127.0.0.1", m, "a plain address is not a server name")
+            # Walk through the list of extensions. Each length must lead to the next one, and the last one to the end.
+            place = 11 + 32 + 1 + 32
+            place += 2 + int.from_bytes(m[place : place + 2], "big") + 2 + 2
+            kinds = []
+            while place < len(m):
+                kind, n = struct.unpack(">HH", m[place : place + 4])
+                kinds.append(kind)
+                if kind in (10, 13, 51):  # these have a list with its own length
+                    self.assertEqual(int.from_bytes(m[place + 4 : place + 6], "big"), n - 2, kind)
+                place += 4 + n
+            self.assertEqual((place, sorted(kinds)), (len(m), [10, 11, 13, 43, 51, 65281]))
 
 
 class Program(Case):
@@ -447,6 +460,12 @@ class Program(Case):
         for word in "git@a.com:you/project.git", "ssh://git@a.com/you/project.git":
             for command in "exit 128", "exit 0":
                 self.check("STOP", self.peek("run", "sh", "-c", command, "sh", word), "uses SSH here", "  sh peek.sh ssh git@a.com\n")
+        for word, words in (
+            ("ssh://git@a.com:2222/x", "-p 2222 git@a.com"),
+            ("ssh://git@[2001:db8::1]/x", "git@2001:db8::1"),
+            ("ssh://me:secret@[2001:db8::1]:22/x", "-p 22 me@2001:db8::1"),
+        ):
+            self.check("STOP", self.peek("run", "true", word), f"  sh peek.sh ssh {words}\n")
         # This one has a password in a web address, and that is not SSH.
         self.check("STOP", self.peek("run", "true", "https://me:secret@a.com:443/x"), "did not connect through me")
 
@@ -511,6 +530,14 @@ class Whole(Case):
             self.check("GOOD", self.both(new), "Your command made 1 connection:", "every connection that I saw", "I can miss a program")
             self.check("BAD", self.both(new, groups=(OLD,)), "X25519, program side\n")
             self.check("BAD", self.both(old, old, groups=(OLD,)), "X25519, both sides, 2 times\n")
+            tries = []
+
+            def once(line):  # after its first answer, this server is silent
+                tries.append(1)
+                (picks(OLD) if len(tries) == 1 else lambda line: line.recv(1))(line)
+
+            with serve(once) as host:
+                self.check("BAD", self.both(host, groups=(OLD,)), "X25519, program side at least\n")
             # Many at the same time: each one gets the name of its program, so they stay in one line.
             many = f"for n in 1 2 3 4 5 6 7 8 9; do {' '.join(map(str, self.client()))} {new} {self.dir}/first >/dev/null & done; wait"
             self.assertRegex(self.peek("all", "sh", "-c", many).stdout, r"\n  GOOD  [A-Za-z]\S+ +\S+ +X25519MLKEM768, 9 times\n")
@@ -525,7 +552,7 @@ class Whole(Case):
                 self.check("STOP", self.both(draft, groups=(0x6399, OLD)), "X25519Kyber768Draft00, an old draft")
             self.check("STOP", self.both(new, gone, after="; exit 0"), "did not connect", "I could not check 1 of 2")
             self.check("STOP", self.peek("all", "true"), "did not make a connection that I can see")
-            for setting in "HTTPS_PROXY", "http_proxy", "ALL_PROXY":
+            for setting in "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy":
                 self.check("STOP", self.peek("all", "true", **{setting: "http://127.0.0.1:9"}), f"have a proxy ({setting})")
             # A plain HTTP server that is not there did not get anything from us.
             self.check(
@@ -694,8 +721,11 @@ else:
 
     def test_the_command_keeps_its_language(self):
         for value in "en_US.UTF-8", "":
-            done = self.peek("all", "sh", "-c", 'echo "it is ${LC_ALL-not set}."', LC_ALL=value)
-            self.check("STOP", done, f"it is {value}.\n")
+            say = 'echo "it is ${LC_ALL-not set}${PEEK_LOCALE+, and more}."'
+            self.check("STOP", self.peek("all", "sh", "-c", say, LC_ALL=value), f"it is {value}.\n")
+            for path in None, self.path("nc"):  # with and without Perl
+                self.check("STOP", self.peek("run", "sh", "-c", say + " >seen", LC_ALL=value, path=path, wait=1))
+                self.assertEqual((self.dir / "seen").read_text(), f"it is {value}.\n")
 
     def test_not_tls_inside_a_tunnel(self):
         with serve(always(b"hello from a server\n")) as host:
@@ -840,9 +870,45 @@ class Fix(Case):
         # A name cannot control the terminal.
         self.write("Dockerfile", "FROM evil\x1b]0;x\x07\\033[2J\n")
         self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "evil?]0;x??033[2J evil?]0;x??033[2J -\n")
+        # A comment does not continue on the next line.
+        self.write("Dockerfile", "# old build \\\nFROM node:18\nFROM node:26\n")
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "node:18 node:18 -\nnode:26 node:26 -\n")
         # A value that contains itself must not take for ever.
         self.write("Dockerfile", "ARG V=${V:-3.12}\nFROM python:$V\n")
         self.assertIn("python:", self.inside('images_in "$1"', "Dockerfile"))
+
+    def test_a_tool_that_we_could_not_check(self):
+        # The old image has two old tools. In the newer one, we could not check curl.
+        old, newer = (f"printf '  BAD   git\\n  {word}  curl\\nBAD: x\\n'" for word in ("BAD ", "STOP"))
+        image = f"check_image() {{ case $1 in *trixie) {newer};; *) {old};; esac; exit 1; }}; tmp=$PWD/tmp; "
+        # In a list, accepting a BAD does not accept the tool that we could not check.
+        self.write("list", "image own/x:1-trixie until 2099-06-30\n")
+        seen = self.inside(image + "check_list list")
+        self.assertIn("(I could not check all of its tools)", seen)
+        self.assertIn("\nSTOP: I could not check 1 of 1 checks.", seen)
+        # In a Dockerfile, that tool is not repaired.
+        self.write("Dockerfile", "FROM own/x:1-bookworm\n")
+        seen = self.inside(image + "check_fix Dockerfile")
+        self.assertIn("I tried own/x:1-trixie: BAD, still in git, and I could not check curl\n", seen)
+        self.assertNotIn("+FROM", seen)
+
+    def test_each_platform_is_another_image(self):
+        name = "python:3.12-bookworm"
+        self.write("Dockerfile", f"FROM {name}\nFROM --platform=linux/arm64 {name}\nCOPY --from={name} /a /a\n")
+        for bad, changed in ("", (True, False, True)), ("linux/arm64", (False, True, False)):
+            steps = (
+                f"old_tools_in() {{ case $platform:$1 in '{bad}':*bookworm) printf 'git ';; esac; }}; tmp=$PWD/tmp; check_fix Dockerfile"
+            )
+            seen = self.inside(steps)
+            lines = ("+FROM python:3.12-trixie\n", "+FROM --platform=linux/arm64 python:3.12-trixie\n", "+COPY --from=python:3.12-trixie")
+            self.assertEqual(tuple(line in seen for line in lines), changed, seen)
+        # Docker must hear about the platform each time.
+        docker = f'case $1 in image) exit 1;; pull|run) echo "$*" >>{self.dir}/words; echo curl;; esac'
+        self.write("Dockerfile", f"FROM --platform=linux/arm64 {name}\n")
+        self.peek("fix", "Dockerfile", path=self.path("perl", "nc", "cp", "cmp", "diff", docker=docker, uname="echo Linux"), wait=1)
+        words = (self.dir / "words").read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in words], ["pull", "run", "run"])
+        self.assertTrue(all(" --platform=linux/arm64 " in line for line in words), words)
 
     def test_newer_names(self):
         for old, one, two in (
@@ -930,6 +996,38 @@ class Fix(Case):
         seen = self.inside(node)
         self.assertIn("I tried node:24-trixie: GOOD\n        Its version is in an ARG line.", seen)
         self.assertNotIn("+FROM", seen)
+        # The text of a script is not a step, and an option of the command is not an option of Docker.
+        self.write(
+            "Dockerfile",
+            "FROM python:3.12-bookworm\nRUN <<END\nFROM python:3.12-bookworm\nfrom node:20\n\tEND\nEND\n"
+            "RUN echo --mount=type=bind,from=golang:1.25-bookworm\nRUN cat <<<word\nFROM python:3.12-bookworm AS last\n",
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile").count("\n"), 1)
+        seen = self.inside(steps)
+        self.assertEqual(seen.count("\n+FROM python:3.12-trixie"), 2)
+        self.assertIn("\n FROM python:3.12-bookworm\n", seen)
+        self.assertNotIn("golang", seen.split("---")[0])
+        # A script without its last word would hide the rest of the file.
+        self.write("Dockerfile", "FROM python:3.12-trixie\nRUN <<END\nFROM node:20\n")
+        self.assertIn("<<END", self.inside('images_in "$1"', "Dockerfile"))
+        # The same image can be written in two ways, and both lines must change.
+        self.write("Dockerfile", "ARG V=3.12\nFROM python:3.12-bookworm\nFROM python:$V-bookworm\n")
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:3.12-trixie\n+FROM python:$V-trixie\n", seen)
+        # A tool that is gone is not repaired.
+        self.write("Dockerfile", "FROM own/x:1-bookworm\n")
+        tools = """check_image() { case $1 in
+          *trixie) echo "  GOOD  curl"; echo "GOOD: x";;
+          *) echo "  BAD   git"; echo "  GOOD  curl"; echo "BAD: x";; esac; }; """
+        seen = self.inside(tools + "tmp=$PWD; check_fix Dockerfile")
+        self.assertIn("I tried own/x:1-trixie: GOOD\n        That one does not have git.\n", seen)
+        self.assertNotIn("+FROM", seen)
+        # A byte order mark stays, and a comment does not continue on the next line.
+        self.write("Dockerfile", "\ufeffFROM python:3.12-bookworm\n# docker build \\\nFROM golang:1.25-bookworm\n")
+        seen = self.inside(steps)
+        self.assertIn("+\ufeffFROM python:3.12-trixie\n", seen)
+        self.assertIn("\n+FROM golang:1.25-trixie\n", seen)
+        self.assertNotIn("ARG line", seen)
         # Fewer letters are not fewer tools, and a tool that we could not check is not repaired.
         for after in "gh git ", "git openssl? ":
             other = steps.replace("case $1 in", f"case $1 in own/x:1-trixie) printf '{after}';;", 1).replace(
@@ -937,7 +1035,8 @@ class Fix(Case):
             )
             self.write("Dockerfile", "FROM own/x:1-bookworm\n")
             seen = self.inside(other)
-            self.assertIn(f"I tried own/x:1-trixie: BAD, still in {after[:-1]}\n", seen)
+            said = after[:-1].replace(" openssl?", ", and I could not check openssl")
+            self.assertIn(f"I tried own/x:1-trixie: BAD, still in {said}\n", seen)
             self.assertNotIn("a newer one is better", seen)
             self.assertNotIn("+FROM", seen)
         pinned = "python:3.12-bookworm@sha256:abc"

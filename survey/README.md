@@ -66,7 +66,7 @@ sh survey/servers.sh
 
 ## Two of five AI coding agents have a connection with an old lock
 
-On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container for 25 seconds at most. The key was made up, so each service refused the request. [All connections are here](agents.txt).
+On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container for 25 seconds at most. The key was made up, so the agents could not do real work. [All connections are here](agents.txt).
 
 - For Copilot CLI, the old lock is on the side of `api.github.com`.
 - For Codex, `git` makes the two old connections. Both sides must change there, because `github.com` has only an old lock too.

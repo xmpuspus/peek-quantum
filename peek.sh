@@ -98,7 +98,7 @@ locks_in() { # 01|02|size FILE
     again = (substr(m, 13, 64) == "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
     p = 9 + 2 * (2 + 32); n = num(1); p += 2 * n                             # version, random bytes, session
     if (want == "01") { n = num(2); p += 2 * n; n = num(1); p += 2 * n }     # the ciphers that a program offers
-    else { if (n > 32 || substr(m, 9, 4) != "0303" || substr(m, p + 4, 2) != "00") finish("other"); p += 2 * (2 + 1) }   # the cipher that a server picked
+    else { if (n > 32 || substr(m, 9, 4) !~ /^030[0-3]$/ || substr(m, p + 4, 2) != "00") finish("other"); p += 2 * (2 + 1) }   # the cipher that a server picked
     if (p > end + 1) finish("other")
     if (p < end) { n = num(2); if (p + 2 * n != end + 1) finish("other") }
     while (p < end) {
@@ -112,6 +112,7 @@ locks_in() { # 01|02|size FILE
       if (want == "02" && type == "002b" && n == 4 && substr(m, p, 4) == "0304") tls13 = 1
       p += n
     }
+    if (want == "02" && tls13 && substr(m, 9, 4) != "0303") finish("other")
     print (!tls13 ? "tls1.2" : list != "" ? list : "none")
   }'
 }
@@ -258,7 +259,9 @@ greeting() { # HOST full|new|both. "full" also has a key for the new lock, as mo
   if [ "$2" != both ]; then ciphers=130113021303 list=11ec11eb11ed020102000202 versions=0304
   else ciphers=130113021303c02bc02fc02cc030cca9cca8009c002f list=11ec001d001700180019001e versions=03040303; fi
   list=$(size 4 "$list")$list versions=$(size 2 "$versions")$versions
-  n=${n}000a$(size 4 "$list")${list}000b00020100000d0012001004030804040105030805050108060601
+  n=${n}000a$(size 4 "$list")${list}000b00020100
+  signatures=040308040401050308050501080606010603080708080904090509060203; signatures=$(size 4 "$signatures")$signatures
+  n=${n}000d$(size 4 "$signatures")$signatures
   n=${n}002b$(size 4 "$versions")${versions}${share}ff01000100
   n=0303$(hex -N32 /dev/urandom)20$(hex -N32 /dev/urandom)$(size 4 "$ciphers")${ciphers}0100$(size 4 "$n")$n
   n=01$(size 6 "$n")$n
@@ -383,8 +386,9 @@ check_many() { # FILE WHAT
     case $kind:$answer in image:GOOD|image:BAD) line="$name: $([ "$answer" = BAD ] && echo old || echo new) lock in$(awk -v w="$answer" '$1 == w { printf " %s", $2 }' "$tmp/$n.answer")";; esac
     case $answer in
       GOOD) ;;
-      BAD) if [ "$until" ] && grep -q '^  STOP ' "$tmp/$n.answer"; then unknown=$((unknown + 1)) line="$line (I could not check all of its tools)"
-        elif [ "$until" ] && [ "$(echo "${until#until }" | tr -d -)" -ge "$today" ]; then accepted=$((accepted + 1)) line="$line (accepted $until)"
+      BAD) if [ "$until" ] && [ "$(echo "${until#until }" | tr -d -)" -ge "$today" ]; then
+          if grep -q '^  STOP ' "$tmp/$n.answer"; then unknown=$((unknown + 1)) line="$line (I could not check all of its tools)"
+          else accepted=$((accepted + 1)) line="$line (accepted $until)"; fi
         else old=$((old + 1)); [ -z "$until" ] || line="$line (you accepted it $until)"; fi;;
       *) unknown=$((unknown + 1)) answer=STOP;;
     esac
@@ -400,7 +404,8 @@ check_many() { # FILE WHAT
 }
 one_check() { # CHECK NAME [until DATE]
   case $3 in ''|"until "20[0-9][0-9]-0[1-9]-[0-3][0-9]|"until "20[0-9][0-9]-1[0-2]-[0-3][0-9]) ;; *) cannot "\"$1 $2 $3\" has an end that I do not know. Write: until 2027-06-30";; esac
-  case $3 in *-00|*-3[2-9]|*-02-3[01]|*-0[469]-31|*-11-31) cannot "\"$3\" is not a day.";; esac
+  case $3 in *-00|*-3[2-9]|*-02-3[01]|*-0[469]-31|*-11-31) cannot "\"$3\" is not a day.";;
+    *-02-29) day=${3#until }; [ $((${day%%-*} % 4)) = 0 ] || cannot "\"$3\" is not a day.";; esac
   case $1:$2 in server:?*) check_server "$2";; image:[!-]*) check_image "$2";; ssh:[!-]*) check_ssh "$2";; esac
   cannot "\"$1 $2\" is not a check that I know."
 }
@@ -430,7 +435,7 @@ check_ssh() { # HOST, or options of ssh and HOST
   case $theirs in *mlkem*|*sntrup*) ;; *) bad "ssh and $host use an old lock, $picked." "$host has only old locks." "$later" "Fixes: $fixes";; esac
   # Find a line that this ssh understands and that gives a new lock. An ssh that does not know a name in it stops working.
   fix="put this line at the top of ~/.ssh/config."
-  case $* in *[Kk]ex[Aa]lgorithms*) fix="use this in place of your own option.";; esac
+  case $* in *[Kk]ex[Aa]lgorithms*) fix="use this in place of your own option.";; -F*|*" -F"*) fix="put this line at the top of your file for -F.";; esac
   for line in ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com ^sntrup761x25519-sha512@openssh.com; do
     settings=$(ssh -o "KexAlgorithms=$line" -G "$@" 2>/dev/null) || continue
     case $(first_match "$(setting kexalgorithms)" "$theirs") in *mlkem*|*sntrup*) ;; *) continue;; esac
@@ -459,8 +464,11 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   mode=proxy ssh_to=
   for word; do
     ! has_mark "$word" || mode=direct
-    case $word in ssh://*) ssh_to=${word#ssh://}; ssh_to=${ssh_to%%/*}
-        case $ssh_to in *:[0-9]*) ssh_to="-p ${ssh_to##*:} ${ssh_to%:*}";; esac;; *[!A-Za-z0-9._@-]*@*:*) ;; *@*:*) ssh_to=${word%%:*};; esac
+    case $word in
+      ssh://*) to=${word#ssh://}; to=${to%%/*}; who=${to%"${to##*@}"} to=${to##*@} number=
+        case $to in *]) ;; *:*) number="-p ${to##*:} " to=${to%:*};; esac; case $who in *:*) who=${who%%:*}@;; esac
+        ssh_to=$number$who$(printf %s "$to" | tr -d '[]');;
+      *[!A-Za-z0-9._@-]*@*:*) ;; *@*:*) ssh_to=${word%%:*};; esac
   done
   listen $mode
   n=$#
@@ -510,7 +518,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   # A server can pick only what the program offers.
   case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
   case $(lock_age "$answer") in
-    new) good "$label and $host use the new lock, $(lock_name "$answer")." "This was the first connection. For a whole command: sh peek.sh all";;
+    new) good "$label and $host use the new lock, $(lock_name "$answer")." "This was its first connection.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
     draft) cannot "$label and $host use $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
     old) what="$label and $host use an old lock$over, $(lock_name "$answer").";;
     *)
@@ -645,7 +653,7 @@ check_image() {
   esac
   if [ "$platform" ] || ! $box image inspect "$image" >/dev/null 2>&1; then
     why=$($box pull -q ${platform:+"--platform=$platform"} "$image" 2>&1) || {
-      case $why in *denied*|*nauthorized*) ;; *"not found"*|*"manifest unknown"*) cannot "there is no image $image.";; esac
+      case $why in *denied*|*nauthorized*) ;; *": not found"*|*"manifest unknown"*) cannot "there is no image $image.";; esac
       cannot "I cannot get the image $image." "$(printf '%s\n' "$why" | first_line)"; }
   fi
   if [ $# -gt 0 ]; then
@@ -747,7 +755,9 @@ relay='
     my $chunked = $head =~ /\r\nTransfer-Encoding:/i; my ($rest, $part) = (0, "");   # chunked: a size, that many bytes, and so on, until size 0
     my $leave = sub { kill KILL => getppid; exit };
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
+    my $first = 1;
     while (sysread $from, my $bytes, 65536) {
+      $bytes =~ s{^(HTTP/1\.\d [2-5][^\r\n]*\r\n)}{$1Connection: close\r\n} if $back && !$tunnel && $first; $first = 0;
       if (!$tunnel && !$back && $chunked) {
         ($part, $bytes) = ($part . $bytes, "");
         while (length $part) {
@@ -810,7 +820,7 @@ check_all() { # COMMAND...
     [ "$to" != "$d/around" ] || { cat "$to"; continue; }
     [ -e "$to" ] || break
     id=${to%.to} who=; read -r host port how <"$to"; [ ! -s "$id.who" ] || who=$(awk 'NR == 1 { print $1 }' "$id.who")
-    if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"
+    if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
     elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"
     else
       lock=$(locks_in 02 "$id.answer") offered=$(locks_in 01 "$id.hello")
@@ -819,14 +829,14 @@ check_all() { # COMMAND...
       case $lock in other) lock="could not tell";; *) lock=$(lock_name "$lock");; esac
       # The server picked an old lock. If the program offered a new one, the server must change.
       if [ $answer = BAD ]; then
-        side=server
+        side="server side"
         if [ "$(list_age "$offered")" != new ]; then
           # The program must change. Look one time if the server must change too.
-          side=program known=$d/server.$host.$port
+          known=$d/server.$host.$port
           [ -e "$known" ] || (answer_to "$host" "$port" new; if [ "$answer" = refused ]; then echo old; else lock_age "$answer"; fi) >"$known"
-          [ "$(cat "$known")" != old ] || side=both
+          side="program side at least"; case $(cat "$known") in new) side="program side";; old) side="both sides";; esac
         fi
-        case $side in both) lock="$lock, both sides";; *) lock="$lock, $side side";; esac
+        lock="$lock, $side"
       fi
       [ "$port" = 443 ] || host=$host:$port
     fi
@@ -860,10 +870,13 @@ images_in() { # DOCKERFILE
   awk '
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
     if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
-    if (!seen[name " " platform]++) print name, written, platform }
-  { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line); if (line ~ /^[ \t]*#/) next
+    if (!seen[name " " written " " platform]++) print name, written, platform }
+  { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
+  text != "" { sub(/^\t+/, "", line); if (line == text) text = ""; next }      # inside a script that ends with this word
+  { if (line ~ /^[ \t]*#/) next
     line = held line; held = ""; if (sub(/\\[ \t]*$/, " ", line)) { held = line; next }   # a step can have several lines
     n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
+  key == "RUN" || key == "COPY" { for (j = i; j <= n; j++) if (w[j] ~ /^[0-9]*<<-?["\047]?[A-Za-z_]/) { text = w[j]; gsub(/^[0-9]*<<-?|["\047]/, "", text) } }
   key == "ARG" && !from { for (i++; i <= n; i++) if ((at = index(w[i], "="))) { v = substr(w[i], at + 1); gsub(/["\047]/, "", v); value[substr(w[i], 1, at - 1)] = v } }
   { platform = "" }
   key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++) if (w[i] ~ /^--platform=/) platform = substr(w[i], 12)
@@ -877,9 +890,10 @@ images_in() { # DOCKERFILE
     if (name != "scratch" && !(tolower(name) in stage)) show(name, w[i])
     if (toupper(w[i + 1]) == "AS") stage[tolower(w[i + 2])] = 1; next }
   # COPY --from and RUN --mount can take files from an image too.
-  { for (i = 1; i <= n; i++) if ((key == "COPY" && w[i] ~ /^--from=/) || (key == "RUN" && w[i] ~ /^--mount=(.*,)?from=/)) {
+  { for (i++; w[i] ~ /^--/; i++) if ((key == "COPY" && w[i] ~ /^--from=/) || (key == "RUN" && w[i] ~ /^--mount=(.*,)?from=/)) {
       name = w[i]; sub(/^--(mount=(.*,)?)?from=/, "", name); sub(/,.*/, "", name)
-      if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage)) show(name, name) } }' "$1"
+      if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage)) show(name, name) } }
+  END { if (text != "") show("<<" text, "<<" text) }' "$1"
 }
 # The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
 # part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
@@ -891,7 +905,12 @@ newer() { # 1|2|3 reads the name of an image. A changed name must lose its check
   else sed -E 's/node:(1[0-9]|2[01])(\.[0-9]+)*([^@]*).*/node:24\3/; s/(eclipse-temurin|amazoncorretto):(8|11|17|21)([^0-9@][^@]*)?(@.*)?$/\1:25\3/; s/golang:1\.(1?[0-9]|2[0-3])(\.[0-9]+)?([^0-9@][^@]*)?(@.*)?$/golang:1\3/'; fi
 }
 # The tools with an old lock. A tool that we could not check has a "?" behind its name.
-old_tools_in() { (check_image "$1") | awk '$1 == "BAD" { print $2 } $1 == "STOP" { print $2 "?" } /^STOP:/ { print; exit }' | tr '\n' ' '; }
+old_tools_in() { (check_image "$1") >"$tmp/seen"; awk '$1 == "BAD" { print $2 } $1 == "STOP" { print $2 "?" } /^STOP:/ { print; exit }' "$tmp/seen" | tr '\n' ' '; }
+all_tools() { [ ! -e "$tmp/seen" ] || awk '$1 ~ /^(GOOD|BAD|STOP)$/ { printf "%s ", $2 }' "$tmp/seen"; }
+tools_in() { # "ssh go?" becomes " ssh, and I could not check go"
+  known='' others=''; for tool in $1; do case $tool in *"?") others="$others ${tool%"?"}";; *) known="$known $tool";; esac; done
+  printf '%s%s' "$known" "${others:+, and I could not check$others}"
+}
 # Is each tool of NEW also in OLD, and are there fewer?
 fewer() { # NEW OLD
   for tool in $1; do tool=${tool%"?"}; case " $2 " in *" $tool "*|*" ${tool}[?] "*) ;; *) return 1;; esac; done
@@ -911,14 +930,16 @@ check_fix() { # DOCKERFILE|IMAGE
       '') word GOOD; printf '  %s\n' "$shown"; continue;;
       *STOP:*) unknown=$((unknown + 1)); word STOP; printf '  %s: %s\n' "$shown" "${after#*STOP: }"; continue;;
     esac
-    olds=$((olds + 1)) new=$text best=$after first=$after change=$text tried=''; word BAD; printf '   %s: old lock in %s\n' "$shown" "${after% }"
+    olds=$((olds + 1)) new=$text best=$after first=$after change=$text tried='' tools=$(all_tools); word BAD; printf '   %s: old lock in%s\n' "$shown" "$(tools_in "$after")"
     for step in 1 2 3; do
       next=$(printf '%s\n' "$now" | newer $step); [ "$next" != "$now" ] || continue
       [ $step != 2 ] || case $after in *"there is no image"*) ;; *) continue;; esac   # keep the exact version if that image is there
       tried=yes now=$next change=$(printf '%s\n' "$change" | newer $step) after=$(old_tools_in "$now")
       printf '        I tried %s: ' "$now"
       case $after in '') word GOOD; echo;; *"there is no image"*) echo "there is no such image"; continue;;
-        *STOP:*) word STOP; printf ', %s\n' "${after#*STOP: }"; continue;; *) word BAD; echo ", still in ${after% }";; esac
+        *STOP:*) word STOP; printf ', %s\n' "${after#*STOP: }"; continue;; *) word BAD; echo ", still in$(tools_in "$after")";; esac
+      gone=; for tool in $tools; do case " $(all_tools)" in ' '|*" $tool "*) ;; *) gone="$gone $tool";; esac; done
+      [ -z "$gone" ] || { echo "        That one does not have$gone."; after=$first; continue; }
       if fewer "$after" "$best"; then best=$after found=$now wanted=$change; fi
       [ "$after" ] || break
     done
@@ -927,18 +948,22 @@ check_fix() { # DOCKERFILE|IMAGE
     [ "$best" != "$first" ] || continue
     [ -f "$1" ] || continue
     # A name in the file can have a variable. Show the new line only if it leads to the image that we tried.
-    { sed '/^[[:space:]]*[Ff][Rr][Oo][Mm][[:space:]]/,$d' "$1"; echo "FROM $wanted"; } >"$tmp/try"
+    awk -v last="FROM $wanted" 'NR == 1 { sub(/^\357\273\277/, "") } toupper($1) == "FROM" { exit } { print } END { print last }' "$1" >"$tmp/try"
     case $(images_in "$tmp/try") in "$found "*) new=$wanted;; esac
     [ "$new" != "$text" ] || { echo "        Its version is in an ARG line. Change that line by hand."; continue; }
     awk -v old="$text" -v new="$new" -v platform="$platform" '
       # Change only the name of an image, and only the whole name. For "node:20", leave "node:20-alpine" and "node:20@sha256:..." alone.
-      function place(before) { return step == "FROM" ? before ~ /[ \t]$/ : step == "COPY" ? before ~ /(^|[ \t])--from=$/ : before ~ /(^|[ \t])--mount=([^ \t]*,)?from=$/ }
-      { if (!more) { step = toupper($1); its = match($0, /--platform=[^ \t]+/) ? substr($0, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = "" }
-        more = /\\[ \t\r]*$/ }
+      function place(before) { return step == "FROM" ? before ~ /[ \t]$/ : (so_far before) ~ /^[ \t]*[A-Za-z]+([ \t]+--[^ \t]+)*[ \t]+--(mount=([^ \t]*,)?)?from=$/ }
+      NR == 1 && sub(/^\357\273\277/, "") { mark = "\357\273\277" }
+      text != "" && !more { print mark $0; mark = ""; sub(/^\t+/, ""); sub(/\r$/, ""); if ($0 == text) text = ""; next }
+      /^[ \t]*#/ { print mark $0; mark = ""; next }
+      { if (!more) { so_far = ""; step = toupper($1); its = match($0, /--platform=[^ \t]+/) ? substr($0, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = "" }
+        more = /\\[ \t\r]*$/; this = $0; sub(/\\[ \t\r]*$/, " ", this)
+        if (step == "RUN" || step == "COPY") for (j = 1; j <= NF; j++) if ($j ~ /^[0-9]*<<-?["\047]?[A-Za-z_]/) { text = $j; gsub(/^[0-9]*<<-?|["\047]/, "", text) } }
       step == "FROM" && its == platform || platform == "" && (step == "COPY" || step == "RUN") { rest = $0; $0 = ""
         while ((i = index(rest, old))) { whole = place($0 substr(rest, 1, i - 1)) && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/
           $0 = $0 substr(rest, 1, i - 1) (whole ? new : old); rest = substr(rest, i + length(old)) }
-        $0 = $0 rest } { print }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"
+        $0 = $0 rest } { print mark $0; mark = ""; so_far = so_far this }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"
   done 4<"$tmp/images"
   if [ -f "$1" ] && ! cmp -s "$1" "$tmp/new"; then color=; [ ! -t 1 ] || [ "${NO_COLOR:-}" ] || color=yes
     echo; diff -u "$1" "$tmp/new" | plain | awk -v file="$1" -v color="$color" '

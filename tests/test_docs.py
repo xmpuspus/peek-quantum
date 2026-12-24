@@ -69,6 +69,14 @@ class Docs(unittest.TestCase):
             for server, words in servers.items():
                 self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
 
+    def test_recorder_number(self):
+        *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]
+        same, extra, missed, warned = map(int, total[:4])
+        self.assertIn(f"Both saw the same {same} connections", (ROOT / "README.md").read_text())
+        self.assertEqual((len(rows), extra), (20, 0))
+        # If the recorder saw more than "all", then "all" warned about it and did not say GOOD.
+        self.assertTrue(all(int(row[3]) and row[4] != "GOOD" for row in rows if int(row[2])))
+
     def test_server_numbers(self):
         rows = re.findall(r"^  (GOOD|BAD|STOP) +(\S+) accepts", (ROOT / "survey/servers.txt").read_text(), re.M)
         old = {host for word, host in rows if word == "BAD"}

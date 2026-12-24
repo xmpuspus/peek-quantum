@@ -45,7 +45,7 @@ def reference(want, data):
                 p += size + int.from_bytes(m[p : p + size], "big")
         else:
             p += 3
-            if m[4:6] != b"\x03\x03" or m[38] > 32 or m[p - 1] != 0:
+            if m[4] != 3 or m[5] > 3 or m[38] > 32 or m[p - 1] != 0:
                 return "other"
         found, tls13, kinds = None, False, []
         if p > len(m):
@@ -83,6 +83,8 @@ def reference(want, data):
                 tls13 = tls13 or b"\x03\x04" in versions
             p += 4 + n
     except (struct.error, IndexError):
+        return "other"
+    if want == 2 and tls13 and m[5] != 3:
         return "other"
     return (" ".join(found) if found else "none") if tls13 else "tls1.2"
 
@@ -210,6 +212,9 @@ class Locks(Reader):
         for n in 0, 2, 34, 36, 67, 69:
             self.assertEqual(self.server(record(message(2, reply(None)[9:-2][:n]))), ["other"], n)
         self.assertEqual(self.server(record(message(2, reply(None)[9:-2]))), ["tls1.2"])
+        # A very old server answers with TLS 1.0 or 1.1.
+        for minor in 0, 1, 2:
+            self.assertEqual(self.server(record(message(2, b"\x03" + bytes([minor]) + reply(None)[11:]))), ["tls1.2"])
 
     def test_size_of_the_first_message(self):
         for m in hello(), hello(size=50), hello((OLD,), size=1):

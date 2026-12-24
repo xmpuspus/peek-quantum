@@ -54,7 +54,7 @@ check() { # NAME IMAGE COMMAND
   all_same=$((all_same + same)) all_extra=$((all_extra + extra)) all_missed=$((all_missed + missed)) all_warned=$((all_warned + warned))
   # A connection that "all" does not have is fine only if it warned ("went around me" or "did not connect"), and did not say GOOD.
   # If the command did not run, there is no answer.
-  [ "$answer" ] && [ $((same + missed)) -gt 0 ] && [ $((extra)) = 0 ] && { [ $((missed)) = 0 ] || { [ "$warned" -gt 0 ] && [ "$answer" != GOOD ]; }; } || wrong=$((wrong + 1))
+  [ "$answer" ] && [ $((same + missed + warned)) -gt 0 ] && [ $((extra)) = 0 ] && { [ $((missed)) = 0 ] || { [ "$warned" -gt 0 ] && [ "$answer" != GOOD ]; }; } || wrong=$((wrong + 1))
 }
 
 all_same=0 all_extra=0 all_missed=0 all_warned=0 plain=0 wrong=0
