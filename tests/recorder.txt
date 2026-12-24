@@ -1,13 +1,13 @@
-Checked on 24 December 2026. SHA-256 of peek.sh: c88acf1d838a9ffc
+Checked on 24 December 2026. SHA-256 of peek.sh: 897811c4e114fc7c
 
  Same  Only all  Only recorder       Warned  Answer  Command
     3         0              0            0  BAD     pip install, Debian 12
     3         0              0            0  GOOD    pip install, Debian 13
-    4         0              0            0  BAD     uv pip install
+    3         0              0            0  BAD     uv pip install
    15         0              0            0  BAD     npm install, Node.js 20
    15         0              0            0  GOOD    npm install, Node.js 22
     2         0              0            0  GOOD    npx prettier
-   32         0              0            0  GOOD    pnpm add
+   33         0              0            0  GOOD    pnpm add
    34         0              0            0  BAD     next build
     2         0              0            0  BAD     git clone
    39         0              0            0  BAD     apt-get, curl and wget
@@ -20,5 +20,5 @@ Checked on 24 December 2026. SHA-256 of peek.sh: c88acf1d838a9ffc
    20         0              0            0  BAD     codex, an AI agent
    10         0              0            1  BAD     copilot, an AI agent
     2         0              0            0  STOP    gemini, an AI agent
-    1         0              0            1  STOP    opencode, an AI agent
-  204         0              6            4          in total. Of the same ones, 38 are plain HTTP
+    0         0              0            2  STOP    opencode, an AI agent
+  203         0              6            5          in total. Of the same ones, 38 are plain HTTP

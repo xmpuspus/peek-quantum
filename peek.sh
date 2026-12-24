@@ -866,9 +866,8 @@ check_all() { # COMMAND...
 
 # Print each image that a Dockerfile starts from, the same name as it is written there, and its --platform. The names differ if
 # there is a variable, because we put in the value of its ARG line. Leave out the stages of the file itself.
-# A step can hold scripts or files (<<END). These are the rules of Docker (parser.go and lex.go in BuildKit): read the step word by
-# word. "<<" counts only at the start of a word, and spaces can follow it. The list "ends" has the last line of each script. With
-# <<-END it starts with "-", and then tabs in front of the last line are fine.
+# A step can hold scripts or files (<<END). As Docker does, read the step word by word: "<<" counts only at the start of a word.
+# The list "ends" has the last line of each one. With <<-END it starts with "-", and then tabs in front of the last line are fine.
 # shellcheck disable=SC2016
 scripts='function scripts(s,  i, c, q, w, sign, all) {
     if (toupper(s) !~ /^[ \t]*(ONBUILD[ \t]+)?(RUN|COPY|ADD)[ \t]/) return ""
@@ -881,7 +880,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
       if (c == "\\" && q != "\047") w = w substr(s, ++i, 1)
       else if (q != "") { if (c == q) q = "" }
       else if (c ~ /["\047]/) q = c
-      else if (c substr(s, i + 1, 1) == "<<") { w = w "<"; i++; while (substr(s, i + 1, 1) ~ /^[ \t]$/) w = w substr(s, ++i, 1) } }
+      else if (c substr(s, i + 1, 1) == "<<") { w = w "<"; i++; while (substr(s, i + 1, 1) ~ /^[ \t]$/) w = w substr(s, ++i, 1) } }   # as in lex.go of BuildKit
     return all }
   function goes_on(line) { return line ~ /(^|[^\\])\\[ \t]*$/ }   # two backslashes at the end are only text
   function inside(line) {
@@ -928,7 +927,8 @@ newer() { # 1|2|3 reads the name of an image. A changed name must lose its check
   else sed -E 's/node:(1[0-9]|2[01])(\.[0-9]+)*([^@]*).*/node:24\3/; s/(eclipse-temurin|amazoncorretto):(8|11|17|21)([^0-9@][^@]*)?(@.*)?$/\1:25\3/; s/golang:1\.(1?[0-9]|2[0-3])(\.[0-9]+)?([^0-9@][^@]*)?(@.*)?$/golang:1\3/'; fi
 }
 # The tools with an old lock. A tool that we could not check has a "?" behind its name.
-old_tools_in() { (check_image "$1") >"$tmp/seen"; awk '$1 == "BAD" { print $2 } $1 == "STOP" { print $2 "?" } /^STOP:/ { print; exit }' "$tmp/seen" | tr '\n' ' '; }
+old_tools_in() { rm -f "$tmp/seen"; (check_image "$1") >"$tmp/seen"; cat "$tmp/seen" 2>/dev/null | awk '/^(GOOD|BAD|STOP): / { ended = 1 }
+  $1 == "BAD" { print $2 } $1 == "STOP" { print $2 "?" } /^STOP:/ { print; exit } END { if (!ended) print "STOP: the check did not end. Is the disk full?" }' | tr '\n' ' '; }
 all_tools() { [ ! -e "$tmp/seen" ] || awk '$1 ~ /^(GOOD|BAD|STOP)$/ { printf "%s ", $2 }' "$tmp/seen"; }
 tools_in() { # "ssh go?" becomes " ssh, and I could not check go"
   known='' others=''; for tool in $1; do case $tool in *"?") others="$others ${tool%"?"}";; *) known="$known $tool";; esac; done
@@ -947,7 +947,7 @@ check_fix() { # DOCKERFILE|IMAGE
     END { exit odd || last ~ /(^|[^\\])\\[ \t]*$/ }' "$1" || cannot "I cannot read $1." "It has an \"# escape\" line, or its last line ends with a \"\\\"."
   if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images"
   [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
-  [ ! -f "$1" ] || cp "$1" "$tmp/new"
+  [ ! -f "$1" ] || cp "$1" "$tmp/new" || cannot "I cannot write to $tmp. Is the disk full?"
   olds=0 fixed=0 better=0 unknown=0
   while read -r now text platform <&4; do
     [ "$platform" != - ] || platform=

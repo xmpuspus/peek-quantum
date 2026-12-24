@@ -16,8 +16,6 @@ from concurrent.futures import ThreadPoolExecutor
 from tests.helpers import NEW, OLD, PEEK, REFUSED, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
 from tests.test_messages import packet
 
-LAST = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
-
 
 def slow(data, size=9, pause=0.002):
     def answer(line):
@@ -608,7 +606,7 @@ class Whole(Case):
                     while data := line.recv(9999):
                         seen[name] += data
                         if data.endswith((b"\r\n\r\n", b"end")) or data == b"\r\n":
-                            line.sendall(LAST)
+                            line.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 
             return answer
 
@@ -669,10 +667,10 @@ else:
 
     def test_an_answer_in_two_parts(self):
         def early(line):
-            apart = b"/apart" in line.recv(999)
-            line.sendall(b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n" + (b"" if apart else LAST))
-            time.sleep(0.3)
-            line.sendall(LAST if apart else b"")
+            parts = [b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]
+            for part in parts if b"/apart" in line.recv(999) else [b"".join(parts)]:
+                line.sendall(part)
+                time.sleep(0.3)
 
         with serve(early) as server:
             for path in "together", "apart":
@@ -1050,6 +1048,9 @@ class Fix(Case):
         first = 'check_image() { echo "$tools" >>seen; echo "  BAD   wget"; echo "BAD: x"; exit 1; }; '
         self.inside(first + "tmp=$PWD/tmp; check_fix Dockerfile")
         self.assertEqual(len(set((self.dir / "seen").read_text().splitlines())), 1)
+        # On a full disk the answer of a check gets lost. That is not a GOOD.
+        for lost in "check_image() { echo '  GOOD  git'; }", "cp() { return 1; }":
+            self.assertRegex(self.inside(lost + "; tmp=$PWD/tmp; check_fix Dockerfile"), r"STOP.*Is the disk full\? ?\n[^G]*$")
         # A tool that is gone is not repaired.
         self.write("Dockerfile", "FROM own/x:1-bookworm\n")
         tools = """check_image() { case $1 in

@@ -194,7 +194,7 @@ This project is one file that you can read and paste. It answers in plain words,
 ## You can test it yourself
 
 - OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock each time.
-- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 204 connections](tests/recorder.txt). Two commands also went around the proxy, and `all` said so.
+- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 203 connections](tests/recorder.txt). Two commands also went around the proxy, and `all` said so.
 - A second reader, written in Python, agrees on 1,200 damaged messages.
 - Servers that hang, answer in pieces, or pick a lock that your program did not offer do not get GOOD.
 - All tests run on macOS and Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).
