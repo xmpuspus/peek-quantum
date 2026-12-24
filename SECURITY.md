@@ -37,7 +37,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - It listens on `127.0.0.1` only, for one connection, for a few seconds. Another program on the same computer could connect first and spoil the answer.
 - `all` lets your command do its real work. A small proxy on `127.0.0.1` passes everything through until the command ends. It cannot open the traffic, because it does not have a key.
 - For each connection, `all` keeps the address, the name of the program and the first messages of TLS. It never keeps plain text, and it deletes everything at the end.
-- If your command offers only old locks to a server, `all` sends that server one first message of its own. It does this after the command ends.
+- If your command offers only old locks to a server, `all` sends that server a first message of its own. It does this after the command ends.
 - For plain HTTP, `all` passes on one request for each connection. It adds "Connection: close", so that your program opens a new one.
 - Do not start a service with `all`. It keeps the address of the proxy, so it cannot connect after the command ends.
 - While `all` runs, other people and programs on the same computer can use its proxy too. Then their connections are in your table.

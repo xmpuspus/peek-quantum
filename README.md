@@ -194,7 +194,7 @@ This project is one file that you can read and paste. It answers in plain words,
 ## You can test it yourself
 
 - OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock each time.
-- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 201 connections](tests/recorder.txt). Two commands also went around the proxy, and `all` said so.
+- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 204 connections](tests/recorder.txt). Two commands also went around the proxy, and `all` said so.
 - A second reader, written in Python, agrees on 1,200 damaged messages.
 - Servers that hang, answer in pieces, or pick a lock that your program did not offer do not get GOOD.
 - All tests run on macOS and Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).
@@ -219,7 +219,7 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 **Why does ssh warn me about this?** OpenSSH 10.1 and newer say "connection is not using a post-quantum key exchange algorithm" for an old lock. Run `sh peek.sh ssh HOST` with that host. You see which side must change, and the line for your settings if it is yours.
 
-**What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. If it offers only old locks to a server, the script then sends that server one first message of its own. The script also downloads container images that you do not have.
+**What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. If it offers only old locks to a server, the script then sends that server a first message of its own. The script also downloads container images that you do not have.
 
 **What if I am behind a company proxy?** If `HTTPS_PROXY` is set, the script cannot follow your program to the server. With `run`, it checks only your side, and it does not say GOOD. With `all`, the answer is STOP. Some networks open your traffic without such a setting. There, you see the lock between you and that network device.
 

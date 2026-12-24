@@ -757,7 +757,7 @@ relay='
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
     my $first = 1;
     while (sysread $from, my $bytes, 65536) {
-      $bytes =~ s{^(HTTP/1\.\d [2-5][^\r\n]*\r\n)}{$1Connection: close\r\n} if $back && !$tunnel && $first; $first = 0;
+      $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^(HTTP/1\.\d [2-5][^\r\n]*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
       if (!$tunnel && !$back && $chunked) {
         ($part, $bytes) = ($part . $bytes, "");
         while (length $part) {
@@ -866,17 +866,33 @@ check_all() { # COMMAND...
 
 # Print each image that a Dockerfile starts from, the same name as it is written there, and its --platform. The names differ if
 # there is a variable, because we put in the value of its ARG line. Leave out the stages of the file itself.
+# A step can hold scripts or files (<<END). As Docker does, read the step word by word: "<<" counts only at the start of a word.
+# The list "ends" has the last line of each one. With <<-END it starts with "-", and then tabs in front of the last line are fine.
+# shellcheck disable=SC2016
+scripts='function scripts(s,  i, c, q, w, all) {
+    if (toupper(s) !~ /^[ \t]*(ONBUILD[ \t]+)?(RUN|COPY|ADD)[ \t]/) return ""
+    for (i = 1; i <= length(s) + 1; i++) { c = substr(s, i, 1)
+      if (q == "" && c ~ /^[ \t]?$/) {
+        if (w ~ /^[0-9]*<<-?[^<-][^<]*$/) { sub(/^[0-9]*<</, "", w); gsub(/["\047\\]/, "", w); all = all (w ~ /^-/ ? "" : "=") w "\n" }
+        w = ""; continue }
+      w = w c; if (c == "\\" && q != "\047") w = w substr(s, ++i, 1); else if (q != "") { if (c == q) q = "" } else if (c ~ /["\047]/) q = c }
+    return all }
+  function inside(line) {
+    if (ends == "") return 0
+    if (ends ~ /^-/) sub(/^\t+/, "", line)
+    if (index(ends, substr(ends, 1, 1) line "\n") == 1) ends = substr(ends, length(line) + 3)
+    return 1 }'
 images_in() { # DOCKERFILE
-  awk '
+  awk "$scripts"'
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
     if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
     if (!seen[name " " written " " platform]++) print name, written, platform }
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
-  text != "" { sub(/^\t+/, "", line); if (line == text) text = ""; next }      # inside a script that ends with this word
-  { if (line ~ /^[ \t]*#/) next
-    line = held line; held = ""; if (sub(/\\[ \t]*$/, " ", line)) { held = line; next }   # a step can have several lines
+  inside(line) { next }
+  { if (line ~ /^[ \t]*(#.*)?$/) next
+    line = held line; held = ""; if (sub(/\\[ \t]*$/, "", line)) { held = line; next }   # a step can have several lines
     n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
-  key == "RUN" || key == "COPY" { for (j = i; j <= n; j++) if (w[j] ~ /^[0-9]*<<-?["\047]?[A-Za-z_]/) { text = w[j]; gsub(/^[0-9]*<<-?|["\047]/, "", text) } }
+  { ends = scripts(line) }
   key == "ARG" && !from { for (i++; i <= n; i++) if ((at = index(w[i], "="))) { v = substr(w[i], at + 1); gsub(/["\047]/, "", v); value[substr(w[i], 1, at - 1)] = v } }
   { platform = "" }
   key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++) if (w[i] ~ /^--platform=/) platform = substr(w[i], 12)
@@ -893,7 +909,7 @@ images_in() { # DOCKERFILE
   { for (i++; w[i] ~ /^--/; i++) if ((key == "COPY" && w[i] ~ /^--from=/) || (key == "RUN" && w[i] ~ /^--mount=(.*,)?from=/)) {
       name = w[i]; sub(/^--(mount=(.*,)?)?from=/, "", name); sub(/,.*/, "", name)
       if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage)) show(name, name) } }
-  END { if (text != "") show("<<" text, "<<" text) }' "$1"
+  END { if (ends != "") { name = "<<" substr(ends, 2, index(ends, "\n") - 2); show(name, name) } }' "$1"
 }
 # The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
 # part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
@@ -930,7 +946,7 @@ check_fix() { # DOCKERFILE|IMAGE
       '') word GOOD; printf '  %s\n' "$shown"; continue;;
       *STOP:*) unknown=$((unknown + 1)); word STOP; printf '  %s: %s\n' "$shown" "${after#*STOP: }"; continue;;
     esac
-    olds=$((olds + 1)) new=$text best=$after first=$after change=$text tried='' tools=$(all_tools); word BAD; printf '   %s: old lock in%s\n' "$shown" "$(tools_in "$after")"
+    olds=$((olds + 1)) new=$text best=$after first=$after change=$text tried='' had=$(all_tools); word BAD; printf '   %s: old lock in%s\n' "$shown" "$(tools_in "$after")"
     for step in 1 2 3; do
       next=$(printf '%s\n' "$now" | newer $step); [ "$next" != "$now" ] || continue
       [ $step != 2 ] || case $after in *"there is no image"*) ;; *) continue;; esac   # keep the exact version if that image is there
@@ -938,7 +954,7 @@ check_fix() { # DOCKERFILE|IMAGE
       printf '        I tried %s: ' "$now"
       case $after in '') word GOOD; echo;; *"there is no image"*) echo "there is no such image"; continue;;
         *STOP:*) word STOP; printf ', %s\n' "${after#*STOP: }"; continue;; *) word BAD; echo ", still in$(tools_in "$after")";; esac
-      gone=; for tool in $tools; do case " $(all_tools)" in ' '|*" $tool "*) ;; *) gone="$gone $tool";; esac; done
+      gone=; for tool in $had; do case " $(all_tools)" in ' '|*" $tool "*) ;; *) gone="$gone $tool";; esac; done
       [ -z "$gone" ] || { echo "        That one does not have$gone."; after=$first; continue; }
       if fewer "$after" "$best"; then best=$after found=$now wanted=$change; fi
       [ "$after" ] || break
@@ -951,15 +967,14 @@ check_fix() { # DOCKERFILE|IMAGE
     awk -v last="FROM $wanted" 'NR == 1 { sub(/^\357\273\277/, "") } toupper($1) == "FROM" { exit } { print } END { print last }' "$1" >"$tmp/try"
     case $(images_in "$tmp/try") in "$found "*) new=$wanted;; esac
     [ "$new" != "$text" ] || { echo "        Its version is in an ARG line. Change that line by hand."; continue; }
-    awk -v old="$text" -v new="$new" -v platform="$platform" '
+    awk -v old="$text" -v new="$new" -v platform="$platform" "$scripts"'
       # Change only the name of an image, and only the whole name. For "node:20", leave "node:20-alpine" and "node:20@sha256:..." alone.
       function place(before) { return step == "FROM" ? before ~ /[ \t]$/ : (so_far before) ~ /^[ \t]*[A-Za-z]+([ \t]+--[^ \t]+)*[ \t]+--(mount=([^ \t]*,)?)?from=$/ }
       NR == 1 && sub(/^\357\273\277/, "") { mark = "\357\273\277" }
-      text != "" && !more { print mark $0; mark = ""; sub(/^\t+/, ""); sub(/\r$/, ""); if ($0 == text) text = ""; next }
-      /^[ \t]*#/ { print mark $0; mark = ""; next }
+      { this = $0; sub(/\r$/, "", this) }
+      inside(this) || this ~ /^[ \t]*(#.*)?$/ { print mark $0; mark = ""; next }
       { if (!more) { so_far = ""; step = toupper($1); its = match($0, /--platform=[^ \t]+/) ? substr($0, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = "" }
-        more = /\\[ \t\r]*$/; this = $0; sub(/\\[ \t\r]*$/, " ", this)
-        if (step == "RUN" || step == "COPY") for (j = 1; j <= NF; j++) if ($j ~ /^[0-9]*<<-?["\047]?[A-Za-z_]/) { text = $j; gsub(/^[0-9]*<<-?|["\047]/, "", text) } }
+        more = sub(/\\[ \t]*$/, "", this); if (!more) ends = scripts(so_far this) }
       step == "FROM" && its == platform || platform == "" && (step == "COPY" || step == "RUN") { rest = $0; $0 = ""
         while ((i = index(rest, old))) { whole = place($0 substr(rest, 1, i - 1)) && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/
           $0 = $0 substr(rest, 1, i - 1) (whole ? new : old); rest = substr(rest, i + length(old)) }

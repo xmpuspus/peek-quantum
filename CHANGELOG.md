@@ -23,7 +23,7 @@ Better answers:
 Repaired:
 
 - The page with fixes had an SSH line that stopped `ssh` on Ubuntu 20.04 to 24.04 and Debian 12. It has a line for each version now.
-- On a Mac, about 1 of 100 Control-C did not end the script. It ends at once now.
+- On a Mac, about 1 of 100 Control-C did not end the script. Now it ends.
 - An early Control-C could leave a small process or an empty folder behind.
 
 New pages: [40 servers that developers use, and five AI coding agents](survey/README.md).

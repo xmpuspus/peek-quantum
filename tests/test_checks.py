@@ -1007,6 +1007,19 @@ class Fix(Case):
         self.assertEqual(seen.count("\n+FROM python:3.12-trixie"), 2)
         self.assertIn("\n FROM python:3.12-bookworm\n", seen)
         self.assertNotIn("golang", seen.split("---")[0])
+        # Docker reads a step word by word, and "<<" counts only at the start of a word. Docker sees the same three images here.
+        self.write(
+            "Dockerfile",
+            'FROM a\nRUN echo "write <<EOF" \\\' <<EOF\nFROM no\nEOF\nRUN echo $((1<<X)) a<<X <<<X\nFROM b\n'
+            'RUN cat \\\n\n <<-"X"\nFROM no\n\tX\nCOPY <<A <<B /x/\nFROM no\nA\nRUN <<Z\nB\nONBUILD RUN <<X\nFROM no\nX\nFROM c\n',
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "a a -\nb b -\nc c -\n")
+        # The same with a change, and with the line ends of Windows.
+        old = "FROM python:3.12-bookworm"
+        self.write("Dockerfile", f'{old}\r\nRUN <<"X"\r\n{old}\r\nX\r\nCOPY <<-X /x\r\n{old}\r\n\tX\r\n{old} AS b\r\n')
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:3.12-trixie AS b\n", seen)
+        self.assertEqual(seen.count("\n+"), 3)  # with the "+++" of the first lines
         # A script without its last word would hide the rest of the file.
         self.write("Dockerfile", "FROM python:3.12-trixie\nRUN <<END\nFROM node:20\n")
         self.assertIn("<<END", self.inside('images_in "$1"', "Dockerfile"))
@@ -1014,6 +1027,11 @@ class Fix(Case):
         self.write("Dockerfile", "ARG V=3.12\nFROM python:3.12-bookworm\nFROM python:$V-bookworm\n")
         seen = self.inside(steps)
         self.assertIn("\n+FROM python:3.12-trixie\n+FROM python:$V-trixie\n", seen)
+        # The tools of the first image must not decide what we look for in the second one.
+        self.write("Dockerfile", "FROM one/x:1\nFROM two/x:1\n")
+        first = 'check_image() { echo "$tools" >>seen; echo "  BAD   wget"; echo "BAD: x"; exit 1; }; '
+        self.inside(first + "tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertEqual(len(set((self.dir / "seen").read_text().splitlines())), 1)
         # A tool that is gone is not repaired.
         self.write("Dockerfile", "FROM own/x:1-bookworm\n")
         tools = """check_image() { case $1 in
@@ -1021,6 +1039,11 @@ class Fix(Case):
           *) echo "  BAD   git"; echo "  GOOD  curl"; echo "BAD: x";; esac; }; """
         seen = self.inside(tools + "tmp=$PWD; check_fix Dockerfile")
         self.assertIn("I tried own/x:1-trixie: GOOD\n        That one does not have git.\n", seen)
+        self.assertNotIn("+FROM", seen)
+        # The same for a tool that we could not check.
+        unsure = tools.replace("BAD   git", "STOP  git").replace('GOOD  curl"; echo "BAD', 'BAD   curl"; echo "BAD')
+        seen = self.inside(unsure + "tmp=$PWD; check_fix Dockerfile")
+        self.assertIn("That one does not have git.\n", seen)
         self.assertNotIn("+FROM", seen)
         # A byte order mark stays, and a comment does not continue on the next line.
         self.write("Dockerfile", "\ufeffFROM python:3.12-bookworm\n# docker build \\\nFROM golang:1.25-bookworm\n")

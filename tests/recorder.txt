@@ -1,4 +1,4 @@
-Checked on 24 December 2026. SHA-256 of peek.sh: 728b2922a38404ac
+Checked on 24 December 2026. SHA-256 of peek.sh: 59ca7b3e5622adbb
 
  Same  Only all  Only recorder       Warned  Answer  Command
     3         0              0            0  BAD     pip install, Debian 12
@@ -18,7 +18,7 @@ Checked on 24 December 2026. SHA-256 of peek.sh: 728b2922a38404ac
     4         0              1            1  BAD     five tools, one ignores the proxy
    12         0              0            0  STOP    claude, an AI agent
    20         0              0            0  BAD     codex, an AI agent
-    9         0              0            1  BAD     copilot, an AI agent
-    1         0              0            1  STOP    gemini, an AI agent
-    0         0              0            2  STOP    opencode, an AI agent
-  201         0              6            6          in total. Of the same ones, 38 are plain HTTP
+   10         0              0            1  BAD     copilot, an AI agent
+    2         0              0            0  STOP    gemini, an AI agent
+    1         0              0            1  STOP    opencode, an AI agent
+  204         0              6            4          in total. Of the same ones, 38 are plain HTTP
