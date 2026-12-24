@@ -579,15 +579,25 @@ else:
             self.assertIn("got b", (self.dir / "got").read_text())
             marker = f"{time.time_ns() % 10**9}"
             done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; sleep 47.{marker} >/dev/null 2>&1 &", wait=1)
-            self.check("STOP", done, "sh ended, but a program that it started still runs")
+            self.check("STOP", done)
+            self.assertRegex(done.stdout, "a program that it started still runs|this computer is too busy")
             # A service leaves its parent, its group and its session. It still has our address in its settings.
             service = self.write(
                 "service.py", "import os, time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\ntime.sleep(60)\n"
             )
             steps = f"{client} {new} {self.dir}/first; {sys.executable} {service} {marker} >/dev/null 2>&1 </dev/null; sleep 0.5"
-            self.check("STOP", self.peek("all", "sh", "-c", steps, wait=2), "sh ended, but a program that it started still runs")
+            done = self.peek("all", "sh", "-c", steps, wait=2)
+            self.check("STOP", done)
+            self.assertRegex(done.stdout, "a program that it started still runs|this computer is too busy")
         for left in f"sleep 47.{marker}", f"service.py {marker}":
             subprocess.run(["pkill", "-f", left], check=False)
+
+    def test_a_computer_that_is_too_busy(self):
+        # Freeze the part of the script that looks for programs. An old count must not lead to GOOD.
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            done = self.peek("all", "sh", "-c", f'{client} {new} {self.dir}/first; pkill -STOP -f "$TMPDIR/peek"', wait=2)
+            self.check("STOP", done, "X25519MLKEM768\n", "this computer is too busy, so I may not have seen everything.")
 
     def test_a_step_as_another_user(self):
         # We cannot see the connections of such a program, so the answer must not be GOOD.
@@ -632,7 +642,8 @@ else:
             client = " ".join(map(str, self.client()))
             # Control-C: the command ends, and the table comes.
             run = start(f"{client} {new} {self.dir}/first; sleep 44.{marker}")
-            time.sleep(3)
+            self.assertIn("got b", run.stdout.readline())  # the connection is over
+            time.sleep(0.5)
             os.killpg(run.pid, signal.SIGINT)
             text = run.communicate(timeout=20)[0]
             self.assertEqual(run.returncode, 2)
@@ -640,12 +651,14 @@ else:
             # A command can use Control-C itself, as the prompt of Python does. Then it goes on, and so do we.
             hears = self.write(
                 "hears.py",
-                "import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\n"
+                "import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\nprint('ready', flush=True)\n"
                 "while len(n) < 2: time.sleep(0.1)\nprint('heard', len(n))\n",
             )
             run = start(f"trap : INT; {client} {new} {self.dir}/first; {sys.executable} {hears}")
+            self.assertIn("got b", run.stdout.readline())
+            self.assertEqual(run.stdout.readline(), "ready\n")
             for _ in range(2):
-                time.sleep(2)
+                time.sleep(1)
                 os.killpg(run.pid, signal.SIGINT)
             text = run.communicate(timeout=20)[0]
             self.assertIn("heard 2\n", text)

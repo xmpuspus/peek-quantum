@@ -675,14 +675,15 @@ relay='
   $port = $door->sockport; note("port.new", $port); rename "$dir/port.new", "$dir/port";
   my $watch = fork;
   if (!$watch) {                                                             # look all the time for programs that go around us
-    my %seen; my $turn = 0; close $door;
+    my %seen; my ($turn, $slow, $last) = (0, 0, time); close $door;
     # The script ended early. Then the command and its programs must end too.
     my $end = sub { grow(); my @left = keys %family; kill TERM => @left; sleep 1; kill KILL => @left, -getpgrp };
     $SIG{TERM} = $end;
     while (1) {
       grow(); $end->() if !-d $dir || !kill 0, $script;
-      # Tell the script how often we looked, and how many programs still run.
-      unlink "$dir/turn.new"; note("turn.new", ++$turn . " " . keys(%family) . "\n"); rename "$dir/turn.new", "$dir/turn";
+      # Tell the script how often we looked, how many programs still run, and the longest time between two looks.
+      my $now = time; $slow = $now - $last if $now - $last > $slow; $last = $now;
+      unlink "$dir/turn.new"; note("turn.new", ++$turn . " " . keys(%family) . " $slow\n"); rename "$dir/turn.new", "$dir/turn";
       for (!%family ? () : lines("-a", "-i", "-p", join ",", keys %family)) { my ($c, $pid, $from, $to) = @$_;
         next if !$family{$pid} || $seen{"$c $to"}++ || $to =~ /^(127\.|\[::1\]|\[(0000:){7}0001\]|.*:53$)/;
         note("around", "STOP\t$c\t$to\twent around me\n") }
@@ -744,9 +745,9 @@ check_all() { # COMMAND...
   # A Control-C can end the "wait" at the same moment as the command. Then ask for the exit code again.
   if [ "$code" = 130 ]; then again=0; wait $command 2>/dev/null || again=$?; [ "$again" = 127 ] || code=$again; fi
   # Look at least two more times. If a program of the command still runs in the background, give it some time to end.
-  i=0 first='' running=0 stopped=''; [ "$code" != 130 ] || stopped=yes
+  i=0 first='' running=0 slow=0 stopped=''; [ "$code" != 130 ] || stopped=yes
   while [ $i -lt "${wait}0" ] && [ -z "$stopped" ]; do
-    read -r turn running 2>/dev/null <"$d/turn" || turn=0
+    read -r turn running slow 2>/dev/null <"$d/turn" || turn=0
     [ "$first" ] || first=$turn; [ "$turn" -lt $((first + 2)) ] || [ "$running" != 0 ] || break
     sleep 0.1; i=$((i + 1))
   done
@@ -782,6 +783,8 @@ check_all() { # COMMAND...
   [ "$old" = 0 ] || bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
   [ -z "$stopped" ] || cannot "you stopped $name, so I may not have seen everything."
   [ "$code" = 0 ] || cannot "$name ended with code $code, so I may not have seen everything."
+  # On a computer that is too busy, we look too late or not at all. Do not use an old count then.
+  [ "$turn" -ge $((first + 2)) ] && [ "$slow" -lt 6 ] || cannot "this computer is too busy, so I may not have seen everything." "Try it again later."
   [ "$running" = 0 ] || cannot "$name ended, but a program that it started still runs, so I may not have seen everything."
   [ ! -e "$d/blind" ] || cannot "$name started a program as another user, for example with sudo." "I cannot see the connections of that program."
   [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
