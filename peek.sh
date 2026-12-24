@@ -4,9 +4,11 @@
 #
 #   sh peek.sh                   the tools on this computer
 #   sh peek.sh server HOST...    one or more servers
-#   sh peek.sh run COMMAND...    a command and its server
+#   sh peek.sh run COMMAND...    the first connection of a command
+#   sh peek.sh all COMMAND...    every connection of a command
 #   sh peek.sh image IMAGE [COMMAND...]
 #                                a container image
+#   sh peek.sh fix DOCKERFILE    try newer images, show the change
 #   sh peek.sh ssh HOST          your SSH settings
 #
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
@@ -522,10 +524,7 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     openssl) set -- "$@" openssl s_client -connect "$to";;
     python3) set -- "$@" python3 -c "import urllib.request as r; r.urlopen('https://$to/', timeout=5)";;
     node) set -- "$@" node -e "require('https').get('https://$to/').on('error', () => {})";;
-    java) # shellcheck disable=SC2016
-      set -- "$@" sh -c 'cd "$(mktemp -d "$0/XXXXXX" 2>/dev/null || mktemp -d)" && echo "class P {
-        public static void main(String[] a) throws Exception { new java.net.URL(\"$1\").openStream(); } }" >P.java &&
-        javac P.java && java P' "$d" "https://$to/";;
+    java) set -- "$@" keytool -printcert -sslserver "$to";;
     ruby) set -- "$@" ruby -rnet/http -e "Net::HTTP.get(URI('https://$to/'))";;
     php) set -- "$@" php -r "file_get_contents('https://$to/');";;
     go) set -- "$@" env "GOPROXY=https://$to" GOFLAGS=-mod=mod go list -m example.com/x@latest;;
@@ -557,7 +556,8 @@ check_tools() { # WHAT ADDRESS_OF_THIS_COMPUTER LIST PREFIX...
   echo
   [ $all -gt 0 ] || cannot "I could not check any tool $what." "Give me a command, for example: sh peek.sh run curl https://example.com"
   if [ $unknown = 0 ]; then set --; else set -- "I could not check $unknown more."; fi
-  [ $old = 0 ] || bad "$old of $all tools $what use an old lock." "$@" "$later" "Fixes: $fixes"
+  how="Fixes: $fixes"; [ -z "$image" ] || how="To try a newer image: sh peek.sh fix $image"
+  [ $old = 0 ] || bad "$old of $all tools $what use an old lock." "$@" "$later" "$how"
   [ $unknown = 0 ] || cannot "$all tools $what offer the new lock, but I could not check $unknown more."
   good "$all of $all tools $what offer the new lock."
 }
@@ -608,6 +608,167 @@ check_image() {
   check_tools "in $image" "$here" "$list" $box run --rm --init --network $net @settings@ --entrypoint '' "$image"
 }
 
+# ---- A whole command ----
+
+# A proxy that lets everything through. For each connection it keeps the address, the program and the first messages.
+# It has no key, so it cannot open a connection. Each direction has its own process, so a slow side blocks nobody.
+# shellcheck disable=SC2016
+relay='
+  my ($dir, $script) = @ARGV; my $n = 0; my $group = getpgrp; setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
+  sub note { open my $file, ">>", "$dir/$_[0]" or exit 1; binmode $file; print $file $_[1]; close $file }
+  sub text { open my $file, "<", $_[0] or return ""; local $/; <$file> }
+  # List the open connections of this computer: the program, its group, its own port, and the address of the other side.
+  sub lines {
+    my @found;
+    if (!-r "/proc/net/tcp") {
+      for (split /^(?=p\d)/m, `lsof -nP -i @_ -Fcgn 2>/dev/null`) {
+        my ($g, $c) = /^g(\d+)\nc(.*)$/m or next; push @found, [$c, $g, $1, $2] while /^n\S*:(\d+)->(\S+)$/mg }
+      return @found }
+    my %owner; for (glob "/proc/[0-9]*/fd/*") { my $to = readlink or next; $owner{$1} = (split "/")[2] if $to =~ /^socket:.(\d+)/ }
+    for (split /\n/, join "", map text($_), glob "/proc/net/{tcp,tcp6,udp,udp6}") {
+      my @w = split; my $pid = $owner{$w[9] || 0} or next; next if $w[2] =~ /^0*:/;
+      my ($c, $g) = text("/proc/$pid/stat") =~ /\((.*)\) \S \d+ (\d+)/ or next; my ($a, $p) = split ":", $w[2];
+      $a = $a =~ /^(?:0{16}FFFF0000)?(.{8})$/ ? join ".", reverse unpack "C4", pack "H8", $1 : "[" . join(":", unpack "(H4)*", pack "V4", map hex, $a =~ /.{8}/g) . "]";
+      push @found, [$c, $g, hex((split ":", $w[1])[1]), "$a:" . hex $p] }
+    @found }
+  my $door = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 128) or exit 1;
+  note("port.new", $door->sockport); rename "$dir/port.new", "$dir/port";
+  if (!fork) {                                                               # look all the time for programs that go around us
+    my %seen; close $door;
+    while (1) {
+      kill "KILL", -getpgrp if !-d $dir || !kill 0, $script;                 # the script is gone, so we end too
+      for (lines("-a", "-g", $group)) { my ($c, $g, $from, $to) = @$_; next if $g != $group || $seen{"$c $to"}++ || $to =~ /^(127\.|\[::1\]|\[(0000:){7}0001\]|.*:53$)/;
+        note("around", "STOP\t$c\t$to\twent around me\n") }
+      select undef, undef, undef, 0.05 } exit }
+  while (1) {
+    my $in = $door->accept or next; $n++; my $pid = fork; next if $pid or !defined $pid; close $door;
+    my ($head, $id) = ("", sprintf "%05d", $n);
+    while ($head !~ /\r\n\r\n/) { length $head < 65536 && sysread $in, $head, 1, length $head or exit }
+    my ($how, $to) = split / /, $head; my $tunnel = $how eq "CONNECT";
+    my ($host, $port) = $to =~ m{^(?:http://)?(?:[^/@]*@)?\[?([\w.-]+|[0-9A-Fa-f:.]+(?=\]))\]?(?::(\d+))?(?:/|$)} or exit;
+    $port ||= $tunnel ? 443 : 80; note("$id.to", "$host $port $how\n");
+    if (!fork) { for (lines()) { note("$id.who", "$_->[0]\n") if $_->[2] == $in->peerport && $_->[3] eq "127.0.0.1:" . $in->sockport } exit }
+    my $out = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => 10);
+    if (!$out) { note("$id.down", ""); syswrite $in, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"; exit }
+    if ($tunnel) { syswrite $in, "HTTP/1.1 200 OK\r\n\r\n" }
+    else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Proxy-)?Connection:[^\r]*}{}gi;
+      $head =~ s{\r\n}{\r\nConnection: close\r\n}; syswrite $out, $head }
+    my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
+    while (sysread $from, my $bytes, 65536) {                                # after the first answer, keep nothing of the program
+      if ($kept < 70000 && ($back || !-e "$dir/$id.answer")) { note("$id.$name", $bytes); $kept += length $bytes }
+      my $sent = 0; while ($sent < length $bytes) { $sent += (syswrite $dest, $bytes, length($bytes) - $sent, $sent) || last }
+    }
+    shutdown $dest, 1; exit
+  }'
+
+check_all() { # COMMAND...
+  [ "$has_perl" ] || cannot "I need Perl to follow a whole command."
+  [ -z "${HTTPS_PROXY:-${https_proxy:-${ALL_PROXY:-${all_proxy:-}}}}" ] || cannot "your settings have a proxy (HTTPS_PROXY), and I cannot follow it."
+  name=${1##*/}; folder
+  keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
+  i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+  port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
+  code=0
+  (
+    for setting in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do export "$setting=http://127.0.0.1:$port"; done
+    export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 NODE_USE_ENV_PROXY=1
+    export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$port -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=$port"
+    exec "$@"
+  ) || code=$?
+  sleep 0.5; quit_group "$d/line" KILL
+
+  # One line for each connection: the word, the program, the server and its lock. Then count the same lines.
+  : >>"$d/around"; for to in "$d/around" "$d"/*.to; do
+    [ "$to" != "$d/around" ] || { cat "$to"; continue; }
+    [ -e "$to" ] || break
+    id=${to%.to} who=; read -r host port how <"$to"; [ ! -s "$id.who" ] || who=$(awk 'NR == 1 { print $1 }' "$id.who")
+    if [ "$how" != CONNECT ]; then answer=BAD lock="no lock, plain HTTP"
+    elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"
+    else
+      lock=$(locks_in 02 "$id.answer")
+      case " $(locks_in 01 "$id.hello") tls1.2 " in *" $lock "*) ;; *) lock=other;; esac   # a server can pick only what is offered
+      case $(lock_age "$lock") in new) answer=GOOD;; old) answer=BAD;; *) answer=STOP;; esac
+      case $lock in other) lock="could not tell";; *) lock=$(lock_name "$lock");; esac
+      [ "$port" = 443 ] || host=$host:$port
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$answer" "${who:--}" "$host" "$lock"
+  done | tr -cd '\011\012\040-\176' | sort | uniq -c | sort -k2,2 -k1,1nr >"$d/table"
+  count() { awk -v word="$1" 'word == "" || $2 == word { n += $1 } END { print n + 0 }' "$d/table"; }
+  all=$(count '') old=$(count BAD) unknown=$(count STOP)
+  [ "$all" -gt 0 ] || cannot "$name did not make a connection that I can see."
+  printf '\n%s made %s connection%s:\n\n' "$name" "$all" "$([ "$all" = 1 ] || echo s)"
+  while read -r times answer rest; do
+    printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '
+    printf '%s\n' "$rest" | awk -F '\t' -v n="$times" '{ printf "  %-15s %-28s %s%s\n", $1, $2, $3, (n > 1 ? ", " n " times" : "") }'
+  done <"$d/table"
+  echo
+  [ "$old" = 0 ] || bad "$old of $all connections use an old lock or none." "$later" "Fixes: $fixes"
+  [ "$code" = 0 ] || cannot "$name ended with code $code, so I may not have seen everything."
+  [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
+  good "every connection that I saw uses the new lock."
+}
+
+# ---- A fix that we tried ----
+
+# Print each image that a Dockerfile starts from, and the same name as it is written there. The two differ if the name has
+# a variable, because we put in the value of its ARG line. Leave out the stages of the file itself.
+images_in() { # DOCKERFILE
+  awk '
+  { line = $0; sub(/\r$/, "", line); n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
+  key == "ARG" && !from { at = index(w[i + 1], "="); if (at) { v = substr(w[i + 1], at + 1); gsub(/["\047]/, "", v); value[substr(w[i + 1], 1, at - 1)] = v } }
+  key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++); name = w[i]
+    while (match(name, /\$([{][A-Za-z0-9_]+(:-[^}]*)?[}]|[A-Za-z0-9_]+)/)) {
+      v = substr(name, RSTART + 1, RLENGTH - 1); gsub(/[{}]/, "", v); d = ""
+      if ((at = index(v, ":-"))) { d = substr(v, at + 2); v = substr(v, 1, at - 1) }
+      name = substr(name, 1, RSTART - 1) (v in value ? value[v] : d) substr(name, RSTART + RLENGTH) }
+    if (name != "scratch" && !(name in stage) && !seen[name]++) print name, w[i]
+    if (toupper(w[i + 1]) == "AS") stage[w[i + 2]] = 1 }' "$1"
+}
+# The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
+# part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
+newer() { # 1|2|3 reads the name of an image. A changed name must lose its checksum (@sha256), because that is for the old image.
+  if [ "$1" = 1 ]; then sed -E 's/(buster|bullseye|bookworm)([^@]*).*/trixie\2/; s/debian:1[012](\.[0-9]+)?([^@]*).*/debian:13\2/; s/ubuntu:(1[0-9]|2[0-4])\.(04|10).*/ubuntu:26.04/'
+  elif [ "$1" = 2 ]; then sed -E 's/:([0-9]+\.[0-9]+)\.[0-9]+([^@]*).*/:\1\2/'
+  else sed -E 's/node:(1[0-9]|2[01])(\.[0-9]+)*([^@]*).*/node:24\3/; s/(eclipse-temurin|amazoncorretto):(8|11|17|21)([^0-9@][^@]*)?(@.*)?$/\1:25\3/; s/golang:1\.(1?[0-9]|2[0-3])(\.[0-9]+)?([^0-9@][^@]*)?(@.*)?$/golang:1\3/'; fi
+}
+old_tools_in() { (check_image "$1") | awk '$1 == "BAD" { print $2 } /^STOP:/ { print; exit }' | tr '\n' ' '; }
+
+check_fix() { # DOCKERFILE|IMAGE
+  if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images"
+  [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
+  [ ! -f "$1" ] || cp "$1" "$tmp/new"
+  olds=0 fixed=0 unknown=0
+  while read -r now text <&4; do
+    after=$(old_tools_in "$now"); printf '  '
+    case $after in
+      '') word GOOD; echo "  $now"; continue;;
+      *STOP:*) unknown=$((unknown + 1)); word STOP; echo "  $now: ${after#*STOP: }"; continue;;
+    esac
+    olds=$((olds + 1)) new=$text best=$after; word BAD; echo "   $now has an old lock in: $after"
+    for step in 1 2 3; do
+      next=$(echo "$now" | newer $step); [ "$next" != "$now" ] || continue
+      [ $step != 2 ] || case $after in *"cannot get"*) ;; *) continue;; esac   # keep the exact version if that image is there
+      now=$next change=$(echo "${change:-$text}" | newer $step) after=$(old_tools_in "$now")
+      printf '        I tried %s: ' "$now"
+      case $after in '') word GOOD; echo;; *"cannot get"*) echo "there is no such image"; continue;; *STOP:*) word STOP; echo ", ${after#*STOP: }"; continue;;
+        *) word BAD; echo ", still in: $after";; esac
+      [ ${#after} -ge ${#best} ] || best=$after new=$change
+      [ "$after" ] || break
+    done
+    change=
+    [ "$best" ] || fixed=$((fixed + 1))
+    [ "$new" != "$text" ] || { [ "$best" ] || echo "        Its version is in an ARG line. Change that line by hand."; continue; }
+    [ ! -f "$1" ] || { awk -v old="$text" -v new="$new" 'toupper($1) == "FROM" && (i = index($0, old)) {
+      $0 = substr($0, 1, i - 1) new substr($0, i + length(old)) } { print }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"; }
+  done 4<"$tmp/images"
+  if [ -f "$1" ] && ! cmp -s "$1" "$tmp/new"; then echo; diff -u "$1" "$tmp/new" | sed "1,2s|$tmp/new|$1|" || :; fi
+  echo
+  [ $olds = 0 ] || bad "$olds of $(wc -l <"$tmp/images" | tr -d ' ') images have an old lock. I found a GOOD one for $fixed." \
+    "I did not change your file. A newer image can change more" "than the lock, so run your tests."
+  [ $unknown = 0 ] || cannot "I could not check $unknown of the images."
+  good "nothing to fix here."
+}
+
 # Stop what still runs, and remove our folder. A helper can write its last line into it at the same moment, so try again.
 # shellcheck disable=SC2329
 clean_up() {
@@ -642,6 +803,8 @@ main() {
         docker|podman|nerdctl) gentle=yes;;   # these must get the time to stop their container
       esac
       check_command "$name" 127.0.0.1 "$@";;
+    all) shift; [ $# -gt 0 ] || cannot "give me a command to run."; check_all "$@";;
+    fix) [ $# -eq 2 ] || cannot "give me a Dockerfile or an image, for example: sh peek.sh fix Dockerfile"; check_fix "$2";;
     image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
     server) shift; [ $# -gt 0 ] || cannot "give me a server, for example: sh peek.sh server example.com"; check_servers "$@";;
     ssh) shift; [ $# -gt 0 ] || cannot "give me a host, for example: sh peek.sh ssh github.com"; check_ssh "$@";;

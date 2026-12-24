@@ -410,6 +410,113 @@ class Program(Case):
         self.assertEqual((run.returncode, run.stdout.split(".")[0]), (2, "STOP: cat did not connect through me"))
 
 
+@unittest.skipUnless(shutil.which("perl"), "needs Perl")
+class Whole(Case):
+    """A whole command, with every connection that it makes."""
+
+    def both(self, *hosts, groups=(NEW, OLD), after=""):
+        client = " ".join(map(str, self.client(hello(groups))))
+        return self.peek("all", "sh", "-c", "; ".join(f"{client} {h} {self.dir}/first 2>/dev/null" for h in hosts) + after)
+
+    def test_each_connection_gets_a_line(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            done = self.both(new, new, old)
+            self.check("BAD", done, "sh made 3 connections:", "1 of 3 connections use an old lock or none.")
+            self.assertRegex(done.stdout, rf"  GOOD  \S+ +{new} +X25519MLKEM768, 2 times\n")
+            self.assertRegex(done.stdout, rf"  BAD   \S+ +{old} +X25519\n")
+            self.assertEqual(done.stdout.count("got b"), 3, "the command must get its answers")
+            self.check("GOOD", self.both(new), "sh made 1 connection:", "every connection that I saw uses the new lock.")
+
+    def test_never_good_when_something_is_missing(self):
+        with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar, serve(picks(NEW)) as gone:
+            pass
+        with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar:
+            self.check("STOP", self.both(new, after="; exit 3"), "sh ended with code 3")
+            self.check("STOP", self.both(liar, groups=(OLD,)), "could not tell")
+            self.check("STOP", self.both(new, gone, after="; exit 0"), "did not connect", "I could not check 1 of 2")
+            self.check("STOP", self.peek("all", "true"), "did not make a connection that I can see")
+            self.check("STOP", self.peek("all", "true", HTTPS_PROXY="http://127.0.0.1:9"), "have a proxy (HTTPS_PROXY)")
+            self.check("STOP", self.peek("all", "true", path=self.path("nc", "true")), "I need Perl")
+
+    def test_nothing_stays_after_a_kill(self):
+        env = {**os.environ, "TMPDIR": str(self.dir / "tmp")}
+        for how in signal.SIGINT, signal.SIGTERM, signal.SIGKILL:
+            run = subprocess.Popen(["sh", PEEK, "all", "sleep", "3"], env=env, start_new_session=True, stdout=subprocess.DEVNULL)
+            time.sleep(1.5)
+            os.kill(run.pid, how)
+            run.wait(20)
+            time.sleep(1)
+            left = subprocess.run(["ps", "-axww", "-o", "command"], capture_output=True, text=True, check=True).stdout
+            self.assertNotIn(str(self.dir), left, how)
+
+    def test_big_answers_stay_the_same(self):
+        data = os.urandom(3_000_000)
+
+        def answer(line):
+            read_hello(line)
+            line.sendall(reply(NEW) + data)
+            line.shutdown(socket.SHUT_WR)
+            line.recv(1)
+
+        client = self.client()
+        keep = 'open("all", "wb").write(b"".join(iter(lambda: s.recv(9999), b"")))'
+        self.write("client.py", (self.dir / "client.py").read_text().replace('print("got", s.recv(10))', keep))
+        with serve(answer) as host:
+            self.check("GOOD", self.peek("all", *client, host, self.dir / "first"))
+        self.assertEqual((self.dir / "all").read_bytes(), reply(NEW) + data)
+
+
+class Fix(Case):
+    """The names in a Dockerfile. The images themselves need Docker."""
+
+    def inside(self, steps, *words):
+        script = PEEK.read_text().removesuffix('main "$@"\n')
+        return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
+
+    def test_images_in_a_dockerfile(self):
+        self.write(
+            "Dockerfile",
+            'ARG V=3.12\nARG D="bookworm"\nFROM node:22 AS web\nfrom --platform=linux/amd64 python:$V-slim-${D} as app\n'
+            "FROM app\nFROM scratch\nFROM ${X:-alpine:3.20}\r\nFROM node:22\n",
+        )
+        seen = self.inside('images_in "$1"', "Dockerfile")
+        self.assertEqual(seen, "node:22 node:22\npython:3.12-slim-bookworm python:$V-slim-${D}\nalpine:3.20 ${X:-alpine:3.20}\n")
+
+    def test_newer_names(self):
+        for old, one, two in (
+            ("python:3.12-slim-bookworm@sha256:abc", "python:3.12-slim-trixie", "python:3.12-slim-trixie"),
+            ("node:20.18.0-bullseye-slim", "node:20.18.0-trixie-slim", "node:24-trixie-slim"),
+            ("eclipse-temurin:21-jdk", "eclipse-temurin:21-jdk", "eclipse-temurin:25-jdk"),
+            ("debian:12.5-slim", "debian:13-slim", "debian:13-slim"),
+            ("golang:1.21@sha256:abc", "golang:1.21@sha256:abc", "golang:1"),
+            ("node:22-alpine", "node:22-alpine", "node:22-alpine"),
+        ):
+            seen = self.inside('one=$(echo "$1" | newer 1); echo "$one $(echo "$one" | newer 3)"', old)
+            self.assertEqual(seen, f"{one} {two}\n")
+        self.assertEqual(self.inside('echo "$1" | newer 2', "ruby:3.2.2-slim-trixie"), "ruby:3.2-slim-trixie\n")
+
+    def test_it_shows_only_what_it_tried(self):
+        # The answer for each image is set here, so this test does not need Docker.
+        steps = """old_tools_in() { case $1 in *3.2.2*trixie*) echo "STOP: I cannot get the image $1.";; *golang*trixie) printf 'git ';;
+        *trixie*) ;; *) printf 'git openssl ';; esac; }; tmp=$PWD; check_fix Dockerfile"""
+        self.write(
+            "Dockerfile",
+            "ARG T=bookworm\nFROM ruby:3.2.2-slim-bookworm\nFROM golang:1.25-bookworm AS b\nFROM python:3.12-$T\nFROM php:8-trixie\n",
+        )
+        seen = self.inside(steps)
+        for text in (
+            "I tried ruby:3.2.2-slim-trixie: there is no such image\n",
+            "I tried ruby:3.2-slim-trixie: GOOD\n",
+            "I tried golang:1.25-trixie: BAD, still in: git",
+            "+FROM ruby:3.2-slim-trixie\n+FROM golang:1.25-trixie AS b\n",
+            "Its version is in an ARG line",
+            "GOOD  php:8-trixie",
+            "BAD: 3 of 4 images have an old lock. I found a GOOD one for 2.",
+        ):
+            self.assertIn(text, seen)
+        self.assertNotIn("+FROM python", seen)
+
+
 class Ssh(Case):
     def fake(self, mine, host, extra=""):
         """An ssh that only knows its settings."""
@@ -487,7 +594,10 @@ class Ssh(Case):
                 name, port = host.split(":")
                 ssh = f"""mine={old},{",".join(k for k in knows if k != old)}
 if [ "$1" = -o ]; then
-  add=${{2#*^}}; for k in $(echo "$add" | tr , ' '); do case ,{",".join(knows)}, in *,$k,*) ;; *) echo "Unsupported $k" >&2; exit 255;; esac; done
+  add=${{2#*^}}
+  for k in $(echo "$add" | tr , ' '); do
+    case ,{",".join(knows)}, in *,$k,*) ;; *) echo "Unsupported $k" >&2; exit 255;; esac
+  done
   mine=$add,$mine
 fi
 printf 'hostname {name}\nport {port}\nkexalgorithms %s\n' "$mine"""
@@ -761,7 +871,7 @@ class Tools(Case):
         """Every address that a tool gets is this computer."""
         names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
         fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}}" >>{self.dir}/asked')
-        fakes["javac"] = f"""echo "java $(grep -o 'https://[^"]*' "$1")" >>{self.dir}/asked; exit 1"""
+        fakes["keytool"] = f'echo "java $*" >>{self.dir}/asked; exit 1'  # it comes with every java
         self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
         asked = (self.dir / "asked").read_text().splitlines()
         self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
@@ -792,7 +902,16 @@ esac""".replace("DIR", str(self.dir))
         fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
         done = self.peek("image", "has-tools", path=path, wait=5)
-        self.check("BAD", done, "GOOD  curl", "GOOD  ssh", "BAD   git", "1 of 3 tools in has-tools use an old lock.", "not your app")
+        self.check(
+            "BAD",
+            done,
+            "GOOD  curl",
+            "GOOD  ssh",
+            "BAD   git",
+            "1 of 3 tools in has-tools use an old lock.",
+            "not your app",
+            "sh peek.sh fix has-tools",
+        )
         with serve(picks(NEW)) as host:
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
