@@ -43,17 +43,31 @@ class Docs(unittest.TestCase):
         self.assertEqual(used, {version})
 
     def test_agent_numbers(self):
-        """The table of AI agents in the README is the list in survey/agents.txt."""
-        seen = {}
-        for part in (ROOT / "survey/agents.txt").read_text().split("== ")[1:]:
-            name, *rows = part.strip().splitlines()
-            count = dict.fromkeys(("GOOD", "BAD", "STOP"), 0)
-            for row in rows:
-                count[row.split()[0]] += int(m[1]) if (m := re.search(r", (\d+) times$", row)) else 1
-            seen[name] = [str(n) for n in count.values()]
-        page = re.findall(r"^\| (\w[\w ]+ \d[\d.]+) \| (\d+) \| (\d+)[^|]* \| (\d+) \|$", (ROOT / "README.md").read_text(), re.M)
-        self.assertEqual({name: numbers for name, *numbers in page}, seen)
-        self.assertEqual(len(seen), 5)
+        """The table of AI agents in the README says the same as survey/agents.txt."""
+        service = {
+            "Claude Code": "api.anthropic.com",
+            "Codex": "api.openai.com",
+            "Copilot CLI": "api.githubcopilot.com",
+            "Gemini CLI": "generativelanguage.googleapis.com",
+        }
+        *parts, last = (ROOT / "survey/agents.txt").read_text().split("== ")[1:]
+        page = re.findall(r"^\| (\w[\w ]+) (\d[\d.]+) \| ([^|]+) \| ([^|]+) \|$", (ROOT / "README.md").read_text(), re.M)
+        self.assertEqual(len(page), 5)
+        self.assertEqual([f"{name} {version}" for name, version, *_ in page], [part.split("\n")[0] for part in parts])
+        for (name, _, own, others), part in zip(page, parts, strict=True):
+            servers = {}
+            for word, server in re.findall(r"^  (GOOD|BAD|STOP) +\S+ +(\S+)", part, re.M):
+                servers.setdefault(server, set()).add(word)
+            words = servers.pop(service.get(name), set())
+            if name == "Copilot CLI":  # it did not reach this one, so there is a check of its own
+                self.assertIn(f"BAD: {service[name]} accepts only an old lock", last)
+                self.assertFalse(words)
+                words = {"BAD"}
+            self.assertEqual(own.split()[0], "New" if words == {"GOOD"} else "Old" if "BAD" in words else "Not", name)
+            good = sum(words == {"GOOD"} for words in servers.values())
+            self.assertEqual(int((re.match(r"(\d+) with the new lock", others) or [0, 0])[1]), good, name)
+            for server, words in servers.items():
+                self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
 
     def test_server_numbers(self):
         rows = re.findall(r"^  (GOOD|BAD|STOP) +(\S+) accepts", (ROOT / "survey/servers.txt").read_text(), re.M)

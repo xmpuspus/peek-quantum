@@ -12,7 +12,7 @@ New checks:
 Better answers:
 
 - A BAD for SSH shows a line for your settings that the script tried on your computer.
-- A BAD for an image shows the command that looks for a newer one.
+- A BAD for the tools in an image shows the command that looks for a newer one.
 - The check of a server sends a first message as long as the one of a real program. Some network devices drop a long one, and then you get STOP.
 - The script reads the answers of servers more strictly, and it knows seven more locks from drafts.
 - The fixes have a line for Red Hat 9, and they explain the new warning of OpenSSH.

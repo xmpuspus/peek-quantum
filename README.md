@@ -55,17 +55,17 @@ GOOD: every connection that I saw uses the new lock.
 
 Do not start a service this way. It keeps the address of the proxy, so it cannot connect after the command ends.
 
-We did this with five AI coding agents, each in a clean container with a made-up key:
+We did this with five AI coding agents on 24 December 2026, each in a clean container with a made-up key:
 
-| Agent | New lock | Old lock | Did not connect |
-|---|---|---|---|
-| Claude Code 2.1.357 | 11 | 0 | 1 |
-| Codex 0.180.0 | 18 | 2, from `git` to `github.com` | 0 |
-| Copilot CLI 1.0.129 | 0 | 9, because of the server `api.github.com` | 1 |
-| Gemini CLI 0.74.1 | 1 | 0 | 1 |
-| OpenCode 1.19.6 | 1 | 0 | 1 |
+| Agent | Its AI service | Other servers in the same run |
+|---|---|---|
+| Claude Code 2.1.357 | New lock | 2 with the new lock |
+| Codex 0.180.0 | New lock | 2 with the new lock. `git` and `github.com` use an old lock |
+| Copilot CLI 1.0.129 | Old lock at `api.githubcopilot.com`, which we checked on its own | Old lock at `api.github.com` |
+| Gemini CLI 0.74.1 | New lock | 1 with the new lock |
+| OpenCode 1.19.6 | Not reached with this key | 2 that it did not reach before it ended |
 
-An agent that ends can cut its last connection, so the last column can change from run to run. With a real login, an agent can contact more servers. [See each server](survey/agents.txt), or [run the test yourself](survey/agents.sh).
+With a made-up key, Copilot CLI and OpenCode did not reach an AI service. With a real login, each agent can contact more servers. [See each connection](survey/agents.txt), or [run the test yourself](survey/agents.sh).
 
 ## It tries the fix before it shows it
 
@@ -194,7 +194,7 @@ This project is one file that you can read and paste. It answers in plain words,
 ## You can test it yourself
 
 - OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock each time.
-- A packet recorder and `all` agreed on each of 166 connections of 20 real commands.
+- We compared `all` with a packet recorder on 20 real commands. [Both saw the same RECORDED connections](tests/recorder.txt). Two commands also went around the proxy, and `all` said so.
 - A second reader, written in Python, agrees on 1,200 damaged messages.
 - Servers that hang, answer in pieces, or pick a lock that your program did not offer do not get GOOD.
 - All tests run on macOS and Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).
@@ -221,7 +221,7 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 **What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. The script also downloads container images that you do not have.
 
-**What if I am behind a company proxy?** If `HTTPS_PROXY` is set, the script cannot follow your program to the server. It checks only your side, and it does not say GOOD. Some networks open your traffic without such a setting. There, you see the lock between you and that network device.
+**What if I am behind a company proxy?** If `HTTPS_PROXY` is set, the script cannot follow your program to the server. With `run`, it checks only your side, and it does not say GOOD. With `all`, the answer is STOP. Some networks open your traffic without such a setting. There, you see the lock between you and that network device.
 
 **I am not a developer. Is my bank safe?** This tool cannot answer that. A bank's web page can say GOOD here, and a thief can still get your password. Use a password manager, and switch on a second step at login. If somebody calls you, hang up and call your bank on a number that you already have. To see which lock your own browser uses, open [this test page of Cloudflare](https://pq.cloudflareresearch.com/).
 

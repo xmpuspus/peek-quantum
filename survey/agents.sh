@@ -15,9 +15,9 @@ agent() { # NAME PACKAGE COMMAND...
   name=$1 package=$2; shift 2
   version=$(docker run --rm peek-agents npm list -g --depth 0 2>/dev/null | sed -n "s|.* $package@||p")
   echo "== $name $version"
-  docker run --rm --init -v "$here/peek.sh:/peek.sh:ro" -e NO_COLOR=1 peek-agents sh /peek.sh all "$@" 2>/dev/null |
-    sed -n '/ made [0-9]* connection/,$p' | grep -E '^  (GOOD|BAD|STOP) ' || echo "  no connection"
-  echo
+  answer=$(docker run --rm --init -v "$here/peek.sh:/peek.sh:ro" -e NO_COLOR=1 peek-agents sh /peek.sh all "$@" 2>/dev/null | grep -E '^( +)?(GOOD|BAD|STOP):? ')
+  [ "$answer" ] || { echo "$name did not start" >&2; exit 1; }
+  printf '%s\n\n' "$answer"
 }
 echo "Checked on $(date -u '+%d %B %Y'), in node:24-trixie-slim"
 echo
@@ -26,3 +26,5 @@ agent "Codex" @openai/codex env CODEX_API_KEY=made-up timeout 25 codex exec hi
 agent "Copilot CLI" @github/copilot env GH_TOKEN=made-up timeout 25 copilot -p hi
 agent "Gemini CLI" @google/gemini-cli env GEMINI_API_KEY=made-up timeout 25 gemini --skip-trust -p hi
 agent "OpenCode" opencode-ai env ANTHROPIC_API_KEY=made-up timeout 25 opencode run -m anthropic/claude-sonnet-4-5 hi
+echo "== The AI service of Copilot CLI, which it did not reach with a made-up key"
+NO_COLOR=1 sh "$here/peek.sh" api.githubcopilot.com | head -n 1

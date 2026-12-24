@@ -175,6 +175,7 @@ class Locks(Reader):
 
         self.assertEqual(self.server(good, reply(NEW), reply(OLD, share=key(32))), ["11ec", "11ec", "001d"])
         bad = [
+            reply(0x11F0, share=key(0)),  # an empty key
             reply(NEW, share=key(1120), before=extension(51, struct.pack(">H", OLD) + key(32))),  # two picks
             reply(NEW, share=key(1120), before=versions),  # two versions
             reply(NEW, share=b"\x04\x60abcd"),  # the length of the key is wrong
@@ -191,10 +192,9 @@ class Locks(Reader):
                     + b"\x21"
                     + b"S" * 33
                     + b"\x13\x01\x00"
-                    + key(0)[:0]
-                    + struct.pack(">H", len(versions) + 6)
+                    + struct.pack(">H", len(versions) + 6 + 1122)
                     + versions
-                    + extension(51, pick),
+                    + extension(51, pick + key(1120)),
                 )
             ),
         ]

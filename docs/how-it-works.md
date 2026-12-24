@@ -66,6 +66,8 @@ With the word `PEEK`, step 2 is different. Your program connects to the script d
 3. It keeps a copy of the first message and of the first answer, and it writes down which program made the connection.
 4. When your command ends, the script reads the locks in these messages and prints the table.
 
+If your program offered only old locks, the script then sends the server one message with the new lock. So you see "program side", or "both sides" if the server must change too.
+
 The proxy does not have a key, so it sees only encrypted bytes after the first two messages.
 
 At the same time, the script looks at the open connections of your command and of each program that it started. If one of them does not use the proxy, the table shows "went around me", and the answer is not GOOD.

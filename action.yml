@@ -34,9 +34,12 @@ runs:
         worst=0 checks=0 out=${RUNNER_TEMP:-/tmp}/peek-answer
         # Show each answer in the log and on the summary page of the run.
         check() {
-          checks=$((checks + 1)) code=0
-          sh "$PEEK" "$@" >"$out" || code=$?
-          cat "$out"; [ "$code" -le "$worst" ] || worst=$code
+          checks=$((checks + 1))
+          { code=0; sh "$PEEK" "$@" || code=$?; echo $code >"$out.code"; } | tee "$out"
+          code=$(cat "$out.code"); [ "$code" -le "$worst" ] || worst=$code
+          # The log of your own command can be long, so the summary page gets only our lines.
+          [ "$1" != all ] || { grep -n '^Your command made [0-9]* connection' "$out" | tail -n 1 >"$out.line"
+            if [ -s "$out.line" ]; then sed "1,$(($(cut -d: -f1 "$out.line") - 1))d" "$out"; else tail -n 3 "$out"; fi >"$out.end"; mv "$out.end" "$out"; }
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || { echo '```'; cat "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
         }
         set -f

@@ -66,10 +66,13 @@ sh survey/servers.sh
 
 ## Two of five AI coding agents have a connection with an old lock
 
-On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container. The key was made up, so each service refused the request. [All connections are here](agents.txt).
+On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container for 25 seconds at most. The key was made up, so each service refused the request. [All connections are here](agents.txt).
 
 - For Copilot CLI, the old lock is on the side of `api.github.com`.
-- For Codex, `git` makes the two old connections, and `github.com` has only an old lock too.
+- For Codex, `git` makes the two old connections. Both sides must change there, because `github.com` has only an old lock too.
+- Copilot CLI and OpenCode did not reach an AI service with this key. So we checked the one of Copilot CLI on its own.
+- "Did not connect" means that the script did not see the pick of a server. It does not show a fault of that server.
+- Compare the servers, and not the number of connections. An agent can try again many times.
 - With a real login, an agent can contact more servers. We did not test that.
 - The programs change every week. The numbers are from one day.
 

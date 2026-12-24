@@ -3,23 +3,30 @@ Checked on 24 December 2026, in node:24-trixie-slim
 == Claude Code 2.1.357
   GOOD  claude          api.anthropic.com            X25519MLKEM768, 9 times
   GOOD  claude          downloads.claude.ai          X25519MLKEM768, 2 times
-  STOP  claude          http-intake.logs.us5.datadoghq.com did not connect
+  GOOD  claude          http-intake.logs.us5.datadoghq.com X25519MLKEM768
+STOP: Your command ended with code 1, so I may not have seen everything.
 
 == Codex 0.180.0
-  BAD   git-remote-http github.com                   P-256, program side, 2 times
+  BAD   git-remote-http github.com                   P-256, both sides, 2 times
   GOOD  codex           api.openai.com               X25519MLKEM768, 13 times
   GOOD  codex           chatgpt.com                  X25519MLKEM768, 4 times
   GOOD  codex           ab.chatgpt.com               X25519MLKEM768
+BAD: 2 of 20 connections use an old lock or none.
 
 == Copilot CLI 1.0.129
   BAD   MainThread      api.github.com               X25519, server side, 9 times
   STOP  MainThread      api.github.com               did not connect
+BAD: 9 of 10 connections use an old lock or none.
 
 == Gemini CLI 0.74.1
   GOOD  MainThread      generativelanguage.googleapis.com X25519MLKEM768
-  STOP  MainThread      play.googleapis.com          did not connect
+  GOOD  MainThread      play.googleapis.com          X25519MLKEM768
+STOP: Your command ended with code 1, so I may not have seen everything.
 
 == OpenCode 1.19.6
-  GOOD  opencode        models.opencode.ai           X25519MLKEM768
+  STOP  opencode        models.opencode.ai           did not connect
   STOP  opencode        registry.npmjs.org           did not connect
+STOP: Your command ended with code 1, so I may not have seen everything.
 
+== The AI service of Copilot CLI, which it did not reach with a made-up key
+BAD: api.githubcopilot.com accepts only an old lock, X25519.
