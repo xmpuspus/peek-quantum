@@ -901,6 +901,8 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
     if (ends ~ /^-/) sub(/^\t+/, "", line)
     if (index(ends, substr(ends, 1, 1) line "\n") == 1) ends = substr(ends, length(line) + 3)
     return 1 }'
+# It fails for a file that we could read in a wrong way. A step goes on after a "\" at the end of a line, but a file can choose
+# another sign for this. It can also set the platform that Docker sets.
 images_in() { # DOCKERFILE
   awk "$scripts"'
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
@@ -908,11 +910,12 @@ images_in() { # DOCKERFILE
     if (!seen[name " " written " " platform]++) print name, written, platform }
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
   inside(line) { next }
-  { if (line ~ /^[ \t]*(#.*)?$/) next
+  { if (tolower(line) ~ /^[ \t]*#[ \t]*escape[ \t]*=[ \t]*`/) odd = 1
+    if (line ~ /^[ \t]*(#.*)?$/) next
     line = held line; held = ""; if (goes_on(line)) { sub(/\\[ \t]*$/, "", line); held = line; next }
     n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
   { ends = scripts(line) }
-  key == "ARG" && !from { for (i++; i <= n; i++) if ((at = index(w[i], "="))) { v = substr(w[i], at + 1); gsub(/["\047]/, "", v); value[substr(w[i], 1, at - 1)] = v } }
+  key == "ARG" && !from { for (i++; i <= n; i++) if ((at = index(w[i], "="))) { if (w[i] ~ /^(BUILD|TARGET)PLATFORM=/) odd = 1; v = substr(w[i], at + 1); gsub(/["\047]/, "", v); value[substr(w[i], 1, at - 1)] = v } }
   { platform = "" }
   key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++) if (w[i] ~ /^--platform=/) platform = substr(w[i], 12)
     name = w[i]
@@ -928,7 +931,8 @@ images_in() { # DOCKERFILE
   { for (i++; w[i] ~ /^--/; i++) if ((key == "COPY" && w[i] ~ /^--from=/) || (key == "RUN" && w[i] ~ /^--mount=(.*,)?from=/)) {
       name = w[i]; sub(/^--(mount=(.*,)?)?from=/, "", name); sub(/,.*/, "", name)
       if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage)) show(name, name) } }
-  END { if (ends != "") { name = "<<" substr(ends, 2, index(ends, "\n") - 2); show(name, name) } }' "$1"
+  END { if (ends != "") { name = "<<" substr(ends, 2, index(ends, "\n") - 2); show(name, name) }
+    exit odd || held != "" }' "$1"
 }
 # The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
 # part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
@@ -955,11 +959,8 @@ fewer() { # NEW OLD
 }
 
 check_fix() { # DOCKERFILE|IMAGE
-  # A step goes on after a "\" at the end of a line. A file can choose another sign for this, and we could then miss an image.
-  [ ! -f "$1" ] || awk '{ sub(/\r$/, "") } tolower($0) ~ /^[^a-z]*escape[ \t]*=[ \t]*`/ { odd = 1 } !/^[ \t]*(#.*)?$/ { last = $0 }
-    toupper($1) == "ARG" && /(BUILD|TARGET)PLATFORM=/ { odd = 1 }
-    END { exit odd || last ~ /(^|[^\\])\\[ \t]*$/ }' "$1" || cannot "I cannot read $1." "It has an \"# escape\" line, it sets TARGETPLATFORM itself, or its last line ends with a \"\\\"."
-  if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images"
+  if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images" ||
+    cannot "I cannot read $1." "It has an \"# escape\" line, it sets TARGETPLATFORM itself, or its last line ends with a \"\\\"."
   [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
   [ ! -f "$1" ] || cp "$1" "$tmp/new" || cannot "I cannot write to $tmp. Is the disk full?"
   olds=0 fixed=0 better=0 unknown=0

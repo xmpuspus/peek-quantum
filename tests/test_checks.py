@@ -163,7 +163,8 @@ class Server(Case):
         self.write("list", "ssh me@a.com\n")
         good = steps + "tmp=$PWD/t; csv=yes; "
         self.assertIn("GOOD: all 1 checks", self.inside(good + "exec 3>/dev/null; check_list list"))
-        self.assertIn("STOP: I could not write the whole table.", self.inside(good + "exec 3>&-; check_list list 2>/dev/null"))
+        for lost in "row() { return 1; }", 'echo() { case $1 in checked_at*) return 1;; *) command echo "$@";; esac; }':
+            self.assertIn("STOP: I could not write the whole table.", self.inside(good + f"exec 3>/dev/null; {lost}; check_list list"))
         for words in (["csv", "gone"], ["csv"]):
             done = self.peek(*words)
             self.assertEqual((done.returncode, done.stdout, "STOP: " in done.stderr), (2, "", True))
@@ -1134,7 +1135,8 @@ class Fix(Case):
         for text in (
             "# syntax=a/b\n# Escape = `\nFROM a\nENV D=C:\\\nFROM b\n",
             "FROM a\r\nFROM b \\ \r\n# end\r\n\r\n",
-            "arg TARGETPLATFORM=linux/arm64\nFROM --platform=$TARGETPLATFORM a\n",
+            "\ufeffarg TARGETPLATFORM=linux/arm64\nFROM --platform=$TARGETPLATFORM a\n",
+            "ARG A=1 \\\n  BUILDPLATFORM=linux/arm64\nFROM --platform=$BUILDPLATFORM a\n",
         ):
             self.write("Dockerfile", text)
             self.assertIn("STOP: I cannot read Dockerfile.\n", self.inside(steps))
