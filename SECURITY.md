@@ -11,7 +11,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 | Check | GOOD means |
 |---|---|
 | `run`, and `image` with a command | This program and this server picked the new lock a moment ago, for the first connection of the command |
-| `all` | Every connection that the script saw used the new lock |
+| `all` | Every connection in the table used the new lock |
 | `run` with `PEEK`, `image` without a command, or no words | This program offers the new lock. The server must accept it too |
 | `server` | This server accepted the new lock a moment ago |
 | `ssh` | The first lock that your settings and this server share is a new one |
@@ -20,7 +20,8 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 
 - `run` does not look at other connections of the same program. `all` does.
 - `all` cannot see a service that already runs, such as Docker.
-- `all` can miss a program that ignores the proxy, if its connection is very short or if it uses UDP, as some HTTP/3 programs do.
+- `all` can miss a program that ignores the proxy and connects for a very short time.
+- `all` can also miss a program that uses UDP, as some HTTP/3 programs do.
 - It looks up the name of the server itself. Options such as `curl --resolve` can send your program to another address.
 - It does not check who the server is. A dishonest server can pick the new lock and then not use it.
 - Somebody on the way can change the first answer.
@@ -35,6 +36,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - It listens on `127.0.0.1` only, for one connection, for a few seconds. Another program on the same computer could connect first and spoil the answer.
 - `all` lets your command do its real work. A small proxy on `127.0.0.1` passes everything through until the command ends. It cannot open the traffic, because it does not have a key.
 - For each connection, `all` keeps the address, the name of the program and the first messages of TLS. It never keeps plain text, and it deletes everything at the end.
+- Do not start a service with `all`. It keeps the address of the proxy, so it cannot connect after the command ends.
 - While `all` runs, other people and programs on the same computer can use its proxy too. Then their connections are in your table.
 - `fix` downloads and starts newer images from the same place. It does not change your Dockerfile.
 - `image` runs a container without the start script of the image. Your variables and folders stay outside.

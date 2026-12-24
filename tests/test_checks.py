@@ -65,7 +65,9 @@ class Server(Case):
             port = old.split(":")[1]
             self.write("list", f"# our servers\n\nserver {new}\r\n  server {old} until 2099-06-30\n")
             done = self.peek("list", "list")
-            self.check("GOOD", done, "1 of 2 checks use the new lock. You accepted the other 1.", "X25519. (accepted until 2099-06-30)")
+            self.check(
+                "GOOD", done, "you accepted 1 BAD, and I did not find another one in the list.", "X25519. (accepted until 2099-06-30)"
+            )
             self.assertRegex(done.stdout, r"^Checked on 20\d\d-\d\d-\d\d at \d\d:\d\d UTC:\n")
             for end, word, text in (
                 ("until 2020-01-31", "BAD", "(you accepted it until 2020-01-31)"),
@@ -443,6 +445,10 @@ class Program(Case):
 class Whole(Case):
     """A whole command, with every connection that it makes."""
 
+    def peek(self, *args, wait=10, **more):
+        # The usual time of the script. A busy computer needs it to count the programs that still run.
+        return super().peek(*args, wait=wait, **more)
+
     def both(self, *hosts, groups=(NEW, OLD), after=""):
         client = " ".join(map(str, self.client(hello(groups))))
         return self.peek("all", "sh", "-c", "; ".join(f"{client} {h} {self.dir}/first 2>/dev/null" for h in hosts) + after)
@@ -501,7 +507,8 @@ class Whole(Case):
             with serve(picks(NEW, OLD)) as new:
                 again = " ".join(map(str, self.client()))
                 command = f'{sys.executable} -c "{start}"; sleep 4; {again} {new} {self.dir}/first'
-                done = self.peek("all", "sh", "-c", command)
+                # This is the PATH of cron. On a Mac, it does not have the folder of lsof.
+                done = self.peek("all", "sh", "-c", command, path="/usr/bin:/bin")
         self.check("STOP", done, "I could not check 1 of 2 connections.")
         self.assertRegex(done.stdout, rf"  STOP  \S+ +{here}:{port} +went around me\n")
 
@@ -515,7 +522,7 @@ class Whole(Case):
                 with contextlib.suppress(OSError):
                     while data := line.recv(9999):
                         seen[name] += data
-                        if data.endswith((b"\r\n\r\n", b"end")):
+                        if data.endswith((b"\r\n\r\n", b"end")) or data == b"\r\n":
                             line.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 
             return answer
@@ -538,12 +545,16 @@ if kind == "two":
     except OSError:
         print("second", b"")
 else:
-    size = "Content-Length: 19" if kind == "length" else "Transfer-Encoding: chunked"
+    size = "Transfer-Encoding: chunked" if kind == "chunked" else "Content-Length: 19"
     line.sendall(f"POST http://{a}/pay HTTP/1.1\\r\\nHost: {a}\\r\\n{size}\\r\\n\\r\\n".encode())
     time.sleep(0.2)
     line.sendall(b"card=1234, then ")
     time.sleep(0.2)
     line.sendall(b"end")
+    if kind == "line break":   # some old programs send one more
+        time.sleep(0.2)
+        line.sendall(b"\\r\\n")
+        time.sleep(0.5)
     print("answer", b"ok" in line.recv(999))
 """,
         )
@@ -553,9 +564,9 @@ else:
             time.sleep(0.5)
             self.assertIn(b"GET /one HTTP/1.1", seen["a"])
             self.assertNotIn(b"my-password", seen["a"], "A must not get the request for B")
-            for kind in "length", "chunked":
+            for kind in "length", "chunked", "line break":
                 seen["a"] = b""
-                look = f'{sys.executable} {script} {a} {b} {kind}; grep -rl card= "$TMPDIR" || echo "not on the disk"'
+                look = f'{sys.executable} {script} {a} {b} "{kind}"; grep -rl card= "$TMPDIR" || echo "not on the disk"'
                 self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
                 self.assertTrue(seen["a"].endswith(b"card=1234, then end"), seen["a"])
 
@@ -569,7 +580,34 @@ else:
             marker = f"{time.time_ns() % 10**9}"
             done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; sleep 47.{marker} >/dev/null 2>&1 &", wait=1)
             self.check("STOP", done, "sh ended, but a program that it started still runs")
-        subprocess.run(["pkill", "-f", f"sleep 47.{marker}"], check=False)
+            # A service leaves its parent, its group and its session. It still has our address in its settings.
+            service = self.write(
+                "service.py", "import os, time\nif os.fork(): os._exit(0)\nos.setsid()\nif os.fork(): os._exit(0)\ntime.sleep(60)\n"
+            )
+            steps = f"{client} {new} {self.dir}/first; {sys.executable} {service} {marker} >/dev/null 2>&1 </dev/null; sleep 0.5"
+            self.check("STOP", self.peek("all", "sh", "-c", steps, wait=2), "sh ended, but a program that it started still runs")
+        for left in f"sleep 47.{marker}", f"service.py {marker}":
+            subprocess.run(["pkill", "-f", left], check=False)
+
+    def test_a_step_as_another_user(self):
+        # We cannot see the connections of such a program, so the answer must not be GOOD.
+        if sys.platform == "darwin":
+            step = "/usr/bin/top -l 3 -n 0 >/dev/null"  # a Mac starts this one as root
+        elif (
+            os.getuid() and shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode
+        ):
+            step = "sudo -n sleep 1"
+        else:
+            self.skipTest("this needs a normal user who can use sudo without a password")
+        with serve(picks(NEW, OLD)) as new:
+            client = " ".join(map(str, self.client()))
+            done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; {step}")
+            self.check("STOP", done, "X25519MLKEM768\n", "sh started a program as another user, for example with sudo.")
+
+    def test_without_input(self):
+        # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.
+        done = subprocess.run(["sh", "-c", 'sh "$0" all true <&-', PEEK], capture_output=True, text=True, check=False)
+        self.check("STOP", done, "did not make a connection that I can see")
 
     def test_not_tls_inside_a_tunnel(self):
         with serve(always(b"hello from a server\n")) as host:
@@ -599,6 +637,28 @@ else:
             text = run.communicate(timeout=20)[0]
             self.assertEqual(run.returncode, 2)
             self.assertIn("X25519MLKEM768\n\nSTOP: you stopped sh, so I may not have seen everything.", text)
+            # A command can use Control-C itself, as the prompt of Python does. Then it goes on, and so do we.
+            hears = self.write(
+                "hears.py",
+                "import signal, sys, time\nn = []\nsignal.signal(signal.SIGINT, lambda *_: n.append(1))\n"
+                "while len(n) < 2: time.sleep(0.1)\nprint('heard', len(n))\n",
+            )
+            run = start(f"trap : INT; {client} {new} {self.dir}/first; {sys.executable} {hears}")
+            for _ in range(2):
+                time.sleep(2)
+                os.killpg(run.pid, signal.SIGINT)
+            text = run.communicate(timeout=20)[0]
+            self.assertIn("heard 2\n", text)
+            self.assertIn("GOOD: every connection that I saw", text)
+            self.assertEqual(run.returncode, 0)
+        # The third one in a row ends everything.
+        run = start(f"trap '' INT; sleep 43.{marker}; sleep 42.{marker}")
+        time.sleep(2)
+        for _ in range(3):
+            os.killpg(run.pid, signal.SIGINT)
+            time.sleep(0.5)
+        self.assertEqual(run.communicate(timeout=10)[0], "")
+        self.assertEqual(run.returncode, 2)
         # A command that ignores both signals must still end.
         run = start(f"trap '' INT TERM; sleep 45.{marker}; sleep 46.{marker}")
         time.sleep(2)
@@ -663,6 +723,17 @@ class Fix(Case):
         )
         seen = self.inside('images_in "$1"', "Dockerfile")
         self.assertEqual(seen, "node:26 node:26\npython:3.12-bookworm python:3.12-bookworm\ngolang:1.22 golang:1.22\n")
+
+        # Docker does not look at capital letters in the name of a stage. "--from" of another program is not an image.
+        self.write(
+            "Dockerfile",
+            "FROM node:26 AS Python\nFROM python\nRUN ./report --from=2026-01-01\nCOPY \\\n  --from=PYTHON /a /a\n"
+            "RUN \\\n  --mount=from=ruby:3.3,target=/x ls /x\n",
+        )
+        self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "node:26 node:26\nruby:3.3 ruby:3.3\n")
+        # A value that contains itself must not take for ever.
+        self.write("Dockerfile", "ARG V=${V:-3.12}\nFROM python:$V\n")
+        self.assertIn("python:", self.inside('images_in "$1"', "Dockerfile"))
 
     def test_newer_names(self):
         for old, one, two in (

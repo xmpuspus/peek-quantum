@@ -5,7 +5,7 @@
 #   sh peek.sh                   the tools on this computer
 #   sh peek.sh server HOST...    one or more servers
 #   sh peek.sh run COMMAND...    the first connection of a command
-#   sh peek.sh all COMMAND...    every connection of a command
+#   sh peek.sh all COMMAND...    a whole command, to its end
 #   sh peek.sh image IMAGE [COMMAND...]
 #                                a container image
 #   sh peek.sh fix DOCKERFILE    try newer images, show the change
@@ -345,10 +345,10 @@ check_list() { # FILE
   check_many "$tmp/list" checks
 }
 check_many() { # FILE WHAT
-  n=0
+  n=0 many=8; ! grep -q '^[[:space:]]*image' "$1" || many=3   # containers are heavy
   while read -r kind name until; do
     n=$((n + 1)); (one_check "$kind" "$name" "$until") </dev/null >"$tmp/$n.answer" 2>/dev/null &
-    [ $((n % 8)) -gt 0 ] || wait
+    [ $((n % many)) -gt 0 ] || wait
   done <"$1"
   wait
   all=$n n=0 old=0 unknown=0 accepted=0 today=$(date -u +%Y%m%d)
@@ -369,7 +369,7 @@ check_many() { # FILE WHAT
   what=$1; shift
   [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock." "$@" "$later" "Fixes: $fixes"
   [ $unknown = 0 ] || cannot "I could not check $unknown of $all $what."
-  [ $accepted = 0 ] || good "$((all - accepted)) of $all $what use the new lock. You accepted the other $accepted."
+  [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list."
   good "all $all $what use the new lock."
 }
 one_check() { # CHECK NAME [until DATE]
@@ -635,21 +635,28 @@ check_image() {
 # shellcheck disable=SC2016
 relay='
   my ($dir, $script) = @ARGV; my $n = 0; my $port; my %family; my $group = getpgrp; setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
+  $ENV{PATH} .= ":/bin:/usr/bin:/usr/sbin";                                  # lsof of a Mac is in the last one, and cron leaves that out
   sub note { open my $file, ">>", "$dir/$_[0]" or exit 1; binmode $file; print $file $_[1]; close $file }
   sub text { open my $file, "<", $_[0] or return ""; local $/; <$file> }
   # Find each program that the command started, also one that left its group or its parent. We remember the ones that we saw.
   # On Linux, each of them has the address of this proxy in its settings (environ).
   # On a Mac, a program without its parent still has the group of this script. "others" had that group before we started.
-  sub all { -r "/proc/self/stat" ? map { text($_) =~ /^(\d+) \(.*\) \S (\d+) (\d+)/s ? [$1, $2, $3] : () } glob "/proc/[0-9]*/stat"
-    : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=` }
-  my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
+  # When the command is over, also look at the settings there, two times. That is slow, and macOS hides the ones of its own programs.
+  # For each program: its number, its parent, its group, its user and its name.
+  sub all { -r "/proc/self/stat" ? map { text("$_/stat") =~ /^(\d+) \((.*)\) \S (\d+) (\d+)/s ? [$1, $3, $4, (stat $_)[4], $2] : () } glob "/proc/[0-9]*"
+    : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=,uid=,ucomm=` }
+  my $looks = 0; my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
   sub grow {
     my @all = all(); my %here = map { $_->[0] => $_->[2] } @all; my $command = text("$dir/command"); $family{$command} = 1 if $command;
     for (@all) { my ($pid, $parent, $its) = @$_; next if $family{$pid};
       $family{$pid} = 1 if -r "/proc/self/environ" ? text("/proc/$pid/environ") =~ /=http:\/\/127\.0\.0\.1:$port\0/
         : $its == $group && !$others{$pid} && ($here{$parent} || 0) != $group }
+    if ($command && !$here{$command} && !-r "/proc/self/environ" && $looks++ < 2) {
+      for (`ps -axwwE -o pid=,command=`) { $family{$1} = 1 if /^ *(\d+) .*=http:\/\/127\.0\.0\.1:$port(?: |$)/ && $here{$1} } }
     delete @family{grep !$here{$_}, keys %family};
-    for (my $old = -1; $old != keys %family;) { $old = keys %family; for (@all) { $family{$_->[0]} = 1 if $family{$_->[1]} && $_->[2] != getpgrp } } }
+    for (my $old = -1; $old != keys %family;) { $old = keys %family; for (@all) { $family{$_->[0]} = 1 if $family{$_->[1]} && $_->[2] != getpgrp } }
+    # With sudo, a program runs as another user, and the system hides its connections from us. The ps of a Mac does that too, but it is harmless.
+    for (@all) { note("blind", "") if $> && $family{$_->[0]} && defined $_->[3] && $_->[3] != $> && $_->[4] ne "ps" } }
   # List open connections of this computer: the program, its number, its own port, and the address of the other side.
   sub lines {
     my @found;
@@ -699,7 +706,9 @@ relay='
     my $body = $head =~ /\r\nTransfer-Encoding:/i ? 1e18 : $head =~ /\r\nContent-Length: *(\d+)/i ? $1 : 0;
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
     while (sysread $from, my $bytes, 65536) {
-      if (!$tunnel && !$back && (($body -= length $bytes) < 0 || $bytes =~ m{^[A-Z]+ http://})) { kill KILL => getppid; exit }
+      if (!$tunnel && !$back) { $body -= length $bytes;
+        if ($body < 0 && substr($bytes, $body) =~ /^\r?\n$/) { substr($bytes, $body) = ""; $body = 0 }   # old programs send one more line break
+        if ($body < 0 || $bytes =~ m{^[A-Z]+ http://}) { kill KILL => getppid; exit } }
       # Keep only the first messages of TLS, and never plain text.
       if ($tunnel && $kept < 70000 && ($back || !-e "$dir/$id.answer")) {
         $bytes =~ /^\x16/ || $kept || $back or note("$id.$name", "?"), $kept = 70000;
@@ -712,13 +721,17 @@ relay='
 check_all() { # COMMAND...
   [ "$has_perl" ] || cannot "I need Perl to follow a whole command."
   [ -z "${HTTPS_PROXY:-${https_proxy:-${ALL_PROXY:-${all_proxy:-}}}}" ] || cannot "your settings have a proxy (HTTPS_PROXY), and I cannot follow it."
+  [ -r /proc/net/tcp ] || [ -x /usr/sbin/lsof ] || command -v lsof >/dev/null 2>&1 || cannot "I need lsof to follow a whole command on this system."
   name=${1##*/}; folder
   keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
   i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
-  # Wait for the command in the background, so that a signal to this script counts at once. The first Control-C ends the
-  # command, and we still show the table. The second one ends the script too.
-  stopped=''; trap '[ -z "$stopped" ] || exit 2; stopped=yes' INT; exec 3<&0
+  # Wait for the command in the background, so that a signal to this script counts at once. A Control-C is for the command,
+  # and we still show the table. The third one in a row ends this script too.
+  tries=0 last=0 stopped=''; exec 3<&0
+  # shellcheck disable=SC2329
+  control_c() { now=$(date +%s); [ $((now - last)) -lt 3 ] || tries=0; last=$now tries=$((tries + 1)) stopped=yes; [ "$tries" -lt 3 ] || exit 2; }
+  trap control_c INT
   (
     for setting in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy; do export "$setting=http://127.0.0.1:$port"; done
     export NO_PROXY=localhost,127.0.0.1,::1 no_proxy=localhost,127.0.0.1,::1 NODE_USE_ENV_PROXY=1
@@ -728,8 +741,10 @@ check_all() { # COMMAND...
       exec { $ARGV[0] } @ARGV or print STDERR "$ARGV[0]: $!\n"; exit 127' "$d/command" "$@"
   ) <&3 3<&- & command=$!
   while :; do code=0; wait $command || code=$?; kill -0 $command 2>/dev/null || break; done
+  # A Control-C can end the "wait" at the same moment as the command. Then ask for the exit code again.
+  if [ "$code" = 130 ]; then again=0; wait $command 2>/dev/null || again=$?; [ "$again" = 127 ] || code=$again; fi
   # Look at least two more times. If a program of the command still runs in the background, give it some time to end.
-  i=0 first='' running=0
+  i=0 first='' running=0 stopped=''; [ "$code" != 130 ] || stopped=yes
   while [ $i -lt "${wait}0" ] && [ -z "$stopped" ]; do
     read -r turn running 2>/dev/null <"$d/turn" || turn=0
     [ "$first" ] || first=$turn; [ "$turn" -lt $((first + 2)) ] || [ "$running" != 0 ] || break
@@ -768,6 +783,7 @@ check_all() { # COMMAND...
   [ -z "$stopped" ] || cannot "you stopped $name, so I may not have seen everything."
   [ "$code" = 0 ] || cannot "$name ended with code $code, so I may not have seen everything."
   [ "$running" = 0 ] || cannot "$name ended, but a program that it started still runs, so I may not have seen everything."
+  [ ! -e "$d/blind" ] || cannot "$name started a program as another user, for example with sudo." "I cannot see the connections of that program."
   [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
   good "every connection that I saw uses the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
 }
@@ -778,19 +794,21 @@ check_all() { # COMMAND...
 # a variable, because we put in the value of its ARG line. Leave out the stages of the file itself.
 images_in() { # DOCKERFILE
   awk '
-  { line = $0; sub(/\r$/, "", line); n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
+  { line = $0; sub(/\r$/, "", line); n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i])
+    if (!more) step = key; more = line ~ /\\$/ }                               # a step can have several lines
   key == "ARG" && !from { at = index(w[i + 1], "="); if (at) { v = substr(w[i + 1], at + 1); gsub(/["\047]/, "", v); value[substr(w[i + 1], 1, at - 1)] = v } }
   key == "FROM" { from = 1; for (i++; w[i] ~ /^--/; i++); name = w[i]
     if (w[i + 1] != "" && toupper(w[i + 1]) != "AS") next                    # a line of Python, such as: from redis import Redis
-    while (match(name, /\$([{][A-Za-z0-9_]+(:-[^}]*)?[}]|[A-Za-z0-9_]+)/)) {
+    for (round = 0; round < 20 && match(name, /\$([{][A-Za-z0-9_]+(:-[^}]*)?[}]|[A-Za-z0-9_]+)/); round++) {
       v = substr(name, RSTART + 1, RLENGTH - 1); gsub(/[{}]/, "", v); d = ""
       if ((at = index(v, ":-"))) { d = substr(v, at + 2); v = substr(v, 1, at - 1) }
       name = substr(name, 1, RSTART - 1) (v in value ? value[v] : d) substr(name, RSTART + RLENGTH) }
-    if (name != "scratch" && !(name in stage) && !seen[name]++) print name, w[i]
-    if (toupper(w[i + 1]) == "AS") stage[w[i + 2]] = 1; next }
+    if (name != "scratch" && !(tolower(name) in stage) && !seen[name]++) print name, w[i]
+    if (toupper(w[i + 1]) == "AS") stage[tolower(w[i + 2])] = 1; next }
   # COPY --from and RUN --mount can take files from an image too.
-  { for (i = 1; i <= n; i++) if (match(w[i], /(^--|,)from=[^,]+/)) { name = substr(w[i], RSTART, RLENGTH); sub(/.*from=/, "", name)
-      if (name !~ /^[0-9]+$|[$]/ && !(name in stage) && !seen[name]++) print name, name } }' "$1"
+  { for (i = 1; i <= n; i++) if ((step == "COPY" && w[i] ~ /^--from=/) || (step == "RUN" && w[i] ~ /^--mount=(.*,)?from=/)) {
+      name = w[i]; sub(/^--(mount=(.*,)?)?from=/, "", name); sub(/,.*/, "", name)
+      if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage) && !seen[name]++) print name, name } }' "$1"
 }
 # The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
 # part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
@@ -878,6 +896,7 @@ main() {
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
   image='' box='' gentle='' proxy='' family=any
+  (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in
     run) shift; [ $# -gt 0 ] || cannot "give me a command to run."

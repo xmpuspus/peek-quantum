@@ -23,13 +23,15 @@ Use the same library and the same server as your app. The command stops at its f
 
 Leave out `run` to check the tools in the image, such as `python3` or `curl`. That does not test your app. Leave out `image` to run the command in the job itself.
 
-With `all`, a command runs to its end, and you see every connection that it makes:
+With `all`, a command runs to its end, and you see the connections that it makes:
 
 ```yaml
       - uses: xmpuspus/peek-quantum@v0.2.0
         with:
           all: npm ci
 ```
+
+`all` can miss a program that ignores the proxy. So use it to look, and use `run` or `image` for the test that must stop a build.
 
 The answers are in the log, and on the summary page of the run.
 

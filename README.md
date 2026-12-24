@@ -2,7 +2,7 @@
 
 **Find the connections that somebody can record today and open later.**
 
-One shell file checks your servers, your Docker images, your SSH, and the connections that a command makes. The command can be `npm install` or an AI coding agent. The script tells you which connections still use encryption that a large quantum computer could open. You do not install anything.
+One shell file checks your servers, your Docker images, your SSH, and the connections that a command makes. The command can be `npm install` or an AI coding agent. You see which connections still use encryption that a large quantum computer could open. You do not install anything.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/xmpuspus/peek-quantum/main/peek.sh
@@ -39,7 +39,7 @@ On 24 December 2026, we checked 40 servers that developers use every day. 31 of 
 
 ## Your AI coding agent makes more connections than you see
 
-Put `all` in front of a command. The command runs as always, and at the end you see each server that it talked to:
+Put `all` in front of a command. The command runs as always, and at the end you see the servers that it talked to:
 
 ```
 $ sh peek.sh all npx --yes prettier --version
@@ -52,6 +52,8 @@ npx made 1 connection:
 GOOD: every connection that I saw uses the new lock.
   I can miss a program that ignores the proxy, and a service such as Docker.
 ```
+
+Do not start a service this way. It keeps the address of the proxy, so it cannot connect after the command ends.
 
 We did this with five AI coding agents, each in a clean container with a made-up key:
 
@@ -98,7 +100,7 @@ This table is about the language in the image, and not about your app. For examp
 | The tools on this computer. This works offline | `sh peek.sh` |
 | One or more servers | `sh peek.sh example.com db.example.com:8443` |
 | The first connection of a command. It stops before it sends data | `sh peek.sh run python app.py` |
-| Every connection of a command. It runs to its end | `sh peek.sh all npm install` |
+| The connections of a whole command. It runs to its end | `sh peek.sh all npm install` |
 | The tools in a container image, or a command in it | `sh peek.sh image my-app python app.py` |
 | The images in a Dockerfile, with a tested fix | `sh peek.sh fix Dockerfile` |
 | Your SSH settings with a server. `git push` can use them too | `sh peek.sh ssh github.com` |
@@ -114,7 +116,17 @@ This table is about the language in the image, and not about your app. For examp
 
 ## Fixes
 
-[The page with fixes](docs/fixes.md) has the line to change for each BAD. For SSH, the script tries a line on your computer first, and then it shows you that line.
+| The answer blames | The usual fix |
+|---|---|
+| A program or an image on Debian 12 | Change `bookworm` to `trixie`. `sh peek.sh fix Dockerfile` tries it for you |
+| `ssh` | Run `sh peek.sh ssh github.com`. It tries a line on your computer, and then it shows you that line |
+| `git` | Use an SSH address, such as `git@github.com:you/project.git` |
+| `curl`, `python3` or `ruby` on a Mac | Install a newer one, for example with Homebrew |
+| `java`, `node` or `go` | Use Java 25, Node.js 22 or Go 1.24, or a newer version |
+| Your own server | Use OpenSSL 3.5 for HTTPS and OpenSSH 9.9 for SSH, or a newer version |
+| Somebody else's server | Only its owner can change it |
+
+[The page with fixes](docs/fixes.md) has the exact lines, and what we tested.
 
 ## `run` stops your command before it sends data
 
@@ -203,7 +215,7 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 **Why does github.com say BAD?** On 24 December 2026, it refuses the new lock over HTTPS. It accepts the new lock over SSH, so a `git push` over SSH can use it. [See the one line that you may need](docs/fixes.md#ssh-puts-an-old-lock-first).
 
-**What does the script send?** Without words, it does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. The script also downloads container images that you do not have.
+**What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. The script also downloads container images that you do not have.
 
 **What if I am behind a company proxy?** If `HTTPS_PROXY` is set, the script cannot follow your program to the server. It checks only your side, and it does not say GOOD. Some networks open your traffic without such a setting. There, you see the lock between you and that network device.
 

@@ -4,7 +4,7 @@
 
 New checks:
 
-- `sh peek.sh all COMMAND` runs a whole command and shows every connection that it makes, with its lock.
+- `sh peek.sh all COMMAND` runs a whole command and shows the connections that it makes, each with its lock.
 - `sh peek.sh fix Dockerfile` tries newer images, checks them, and prints the change.
 - `sh peek.sh a.com b.com c.com` checks many servers at once. You do not need the word `server`.
 - `sh peek.sh list FILE` checks a list of servers and images, for a dated record. You can accept a known BAD until a day.
