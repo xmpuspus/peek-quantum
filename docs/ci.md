@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t my-app .
-      - uses: xmpuspus/peek-quantum@v0.1.0
+      - uses: xmpuspus/peek-quantum@v0.2.0
         with:
           image: my-app
           run: python -c "import requests; requests.get('https://example.com')"
@@ -21,15 +21,19 @@ jobs:
 
 Use the same library and the same server as your app. The command stops at its first message, so it does not change anything on that server. A program that ignores proxy settings does not stop there. So use a harmless command, such as this one.
 
-Leave out `run` to check the tools in the image, such as `python3` or `curl`. That does not test your app. Leave out `image` to run the command in the job itself. With `server`, you can give one or more servers:
+Leave out `run` to check the tools in the image, such as `python3` or `curl`. That does not test your app. Leave out `image` to run the command in the job itself.
+
+With `all`, a command runs to its end, and you see every connection that it makes:
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.1.0
+      - uses: xmpuspus/peek-quantum@v0.2.0
         with:
-          server: example.com api.example.com:8443
+          all: npm ci
 ```
 
-A tag such as `v0.1.0` can move. For the strongest protection, use the full commit in its place.
+The answers are in the log, and on the summary page of the run.
+
+A tag such as `v0.2.0` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
 
 ## Any build system can run the file
 
@@ -52,7 +56,34 @@ The image needs `sh`, `awk`, `od`, and Perl or `nc`. The Debian and Alpine image
 
 Use this way also if your jobs have Docker-in-Docker or another remote Docker. There, `sh peek.sh image` says STOP, because the container runs on another computer and cannot reach the script.
 
-## A daily job checks your servers
+## One list checks all your servers and images
+
+Put one check on each line of a file, for example `locks.txt`:
+
+```
+# our servers
+server example.com
+server db.example.com:8443
+image my-app:latest
+ssh git@github.com
+
+# not in our hands. Look again in summer
+server github.com until 2027-06-30
+```
+
+Then you get one table with a date, and you can keep it as a record:
+
+```sh
+sh peek.sh list locks.txt > "locks-$(date +%F).txt"
+```
+
+- A line with `until` stays in the table as BAD. It fails the build only after that day.
+- `until` does not accept a STOP. If a server goes away, you notice it.
+- A list does not start your commands. Use `run` or `all` for them.
+
+The UK's cyber agency asks organisations to [find what they must change by 2028](https://www.ncsc.gov.uk/guidance/pqc-migration-timelines). Such a list can help for TLS and SSH. It does not find stored files, signatures or VPNs, and a GOOD does not prove that you follow a rule.
+
+## A daily job checks your list
 
 Settings on a server or a load balancer can change without a build:
 
@@ -64,10 +95,13 @@ jobs:
   servers:
     runs-on: ubuntu-latest
     steps:
-      - uses: xmpuspus/peek-quantum@v0.1.0
+      - uses: actions/checkout@v7
+      - uses: xmpuspus/peek-quantum@v0.2.0
         with:
-          server: example.com api.example.com
+          list: locks.txt
 ```
+
+For a few servers, write `server: example.com api.example.com` in place of the list.
 
 ## Slow programs need more time
 
@@ -77,12 +111,13 @@ The script waits 10 seconds for each step. If your program needs longer to start
 PEEK_WAIT=60 sh peek.sh run ./slow-app --check
 ```
 
-## A build can also go on after a BAD
+## A new server in your build shows up as a new line
 
-Sometimes the fix is not in your hands, for example with a server of another company. This ends the build only at a STOP:
+Keep the table of `all` in your repo. After an update, make it again and compare. A new line shows that a package calls another server, or that a lock changed:
 
 ```sh
-code=0
-sh peek.sh server old.example.com || code=$?
-[ "$code" -le 1 ]
+sh peek.sh all npm ci | sed -n '/made .* connection/,$p' > connections.txt
+git diff connections.txt
 ```
+
+An attacker who hides well can avoid this. It is a way to notice changes, and not a wall.

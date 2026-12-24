@@ -11,13 +11,15 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 | Check | GOOD means |
 |---|---|
 | `run`, and `image` with a command | This program and this server picked the new lock a moment ago, for the first connection of the command |
+| `all` | Every connection that the script saw used the new lock |
 | `run` with `PEEK`, `image` without a command, or no words | This program offers the new lock. The server must accept it too |
 | `server` | This server accepted the new lock a moment ago |
 | `ssh` | The first lock that your settings and this server share is a new one |
 
 ## A GOOD leaves these things open
 
-- It does not look at other connections of the same program.
+- `run` does not look at other connections of the same program. `all` does.
+- `all` cannot see a service that already runs, such as Docker. A very short connection around the script can escape too. So can a program whose starter ends at once.
 - It looks up the name of the server itself. Options such as `curl --resolve` can send your program to another address.
 - It does not check who the server is. A dishonest server can pick the new lock and then not use it.
 - Somebody on the way can change the first answer.
@@ -30,6 +32,9 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - It runs the command that you give, with your rights.
 - If the command uses the proxy settings, the script stops it at its first message. It also stops the programs that the command started, but not a program that starts its own session.
 - It listens on `127.0.0.1` only, for one connection, for a few seconds. Another program on the same computer could connect first and spoil the answer.
+- `all` lets your command do its real work. A small proxy on `127.0.0.1` passes everything through until the command ends. It cannot open the traffic, because it does not have a key.
+- For each connection, `all` keeps the address, the name of the program and the first messages. It deletes them at the end. While it runs, other programs on the same computer can use this proxy too.
+- `fix` downloads and starts newer images from the same place. It does not change your Dockerfile.
 - `image` runs a container without the start script of the image. Your variables and folders stay outside.
 - On Linux, that container uses the network of your computer. So check only images that you trust.
 - It writes to one new temporary folder, and it removes that folder at the end.

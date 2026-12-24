@@ -1,7 +1,8 @@
-# The main demo: the check of the tools on this computer.
+# The main demo: four servers that developers use.
 Output tmp/hero.mp4
 Source demo/look.tape
-Set Height 700
+Set Width 1130
+Set Height 600
 
 Hide
 Type ". demo/stage.sh && clear"
@@ -9,9 +10,11 @@ Enter
 Sleep 1500ms
 Show
 
-Sleep 600ms
-Type "sh peek.sh"
+Sleep 500ms
+Type "sh peek.sh github.com gitlab.com api.openai.com \"
+Enter
+Type "    login.microsoftonline.com"
 Sleep 400ms
 Enter
-Wait+Screen /Fixes:/
+Wait+Screen@30s /Fixes:/
 Sleep 5s

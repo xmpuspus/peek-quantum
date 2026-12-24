@@ -63,3 +63,16 @@ You can do it again in less than a minute:
 ```sh
 sh survey/servers.sh
 ```
+
+## Two of five AI coding agents have a connection with an old lock
+
+On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container. The key was made up, so each service refused the request. [All connections are here](agents.txt).
+
+- For Copilot CLI, the old lock is on the side of `api.github.com`.
+- For Codex, `git` makes the two old connections, and `github.com` has only an old lock too.
+- With a real login, an agent can contact more servers. We did not test that.
+- The programs change every week. The numbers are from one day.
+
+```sh
+sh survey/agents.sh
+```

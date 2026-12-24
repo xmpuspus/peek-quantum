@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.0
+
+New checks:
+
+- `sh peek.sh all COMMAND` runs a whole command and shows every connection that it makes, with its lock.
+- `sh peek.sh fix Dockerfile` tries newer images, checks them, and prints the change.
+- `sh peek.sh a.com b.com c.com` checks many servers at once. You do not need the word `server`.
+- `sh peek.sh list FILE` checks a list of servers and images, for a dated record. You can accept a known BAD until a day.
+
+Better answers:
+
+- A BAD for SSH shows a line for your settings that the script tried on your computer.
+- A BAD for an image shows the command that looks for a newer one.
+- Java images without a compiler get an answer now, and not STOP.
+- The text fits a small window, and STOP is easy to see on a white one.
+- The GitHub Action has the inputs `all` and `list`, and it writes the answers on the summary page.
+
+Repaired:
+
+- The page with fixes had an SSH line that stopped `ssh` on Ubuntu 20.04 to 24.04 and Debian 12. It has a line for each version now.
+- On a Mac, about 1 of 100 Control-C did not end the script. It ends at once now.
+- An early Control-C could leave a small process or an empty folder behind.
+
+New pages: [40 servers that developers use, and five AI coding agents](survey/README.md).
+
 ## 0.1.0
 
 The first version. One shell file with five checks:

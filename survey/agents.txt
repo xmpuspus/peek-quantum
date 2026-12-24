@@ -6,18 +6,18 @@ Checked on 24 December 2026, in node:24-trixie-slim
   GOOD  claude          http-intake.logs.us5.datadoghq.com X25519MLKEM768
 
 == Codex 0.180.0
-  BAD   git-remote-http github.com                   P-256, 2 times
+  BAD   git-remote-http github.com                   P-256, program side, 2 times
   GOOD  codex           api.openai.com               X25519MLKEM768, 13 times
   GOOD  codex           chatgpt.com                  X25519MLKEM768, 4 times
   GOOD  codex           ab.chatgpt.com               X25519MLKEM768
 
 == Copilot CLI 1.0.129
-  BAD   MainThread      api.github.com               X25519, 9 times
+  BAD   MainThread      api.github.com               X25519, server side, 9 times
   STOP  MainThread      api.github.com               did not connect
 
 == Gemini CLI 0.74.1
   GOOD  MainThread      generativelanguage.googleapis.com X25519MLKEM768
-  GOOD  MainThread      play.googleapis.com          X25519MLKEM768
+  STOP  MainThread      play.googleapis.com          did not connect
 
 == OpenCode 1.19.6
   GOOD  opencode        models.opencode.ai           X25519MLKEM768

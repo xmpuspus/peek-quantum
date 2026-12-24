@@ -17,7 +17,13 @@ Find the part that the answer blames, and change it. Then run the same check aga
 
 Python, Ruby, PHP, curl and many other programs use the OpenSSL library of the system. The new lock came with OpenSSL 3.5. Debian 12 has version 3.0, and Debian 13 has 3.5.
 
-In a Dockerfile, change `bookworm` to `trixie`:
+The script can find the change for you. It tries a newer image first, and then it prints the lines to change:
+
+```sh
+sh peek.sh fix Dockerfile
+```
+
+Often, you only change `bookworm` to `trixie`:
 
 ```diff
 -FROM python:3.12-slim-bookworm

@@ -61,12 +61,14 @@ class Docs(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", r["digest"]) for r in rows))
 
     def test_commands_have_the_right_form(self):
-        known = {"run", "image", "server", "ssh"}
+        known = {"run", "all", "image", "fix", "server", "ssh", "list"}
         seen = set()
         for page in PAGES:
             for text in blocks(page, "sh", ""):
                 for line in re.findall(r"sh (?:ci/)?peek\.sh([^|\n]*)", text):
                     words = shlex.split(line)
+                    if words and "." in words[0]:  # a server does not need the word "server"
+                        words.insert(0, "server")
                     if words:
                         self.assertIn(words[0], known, f"{page.name}: {line}")
                         self.assertGreater(len(words), 1, line)
@@ -78,7 +80,7 @@ class Docs(unittest.TestCase):
     def test_action_inputs(self):
         action = (ROOT / "action.yml").read_text()
         inputs = set(re.findall(r"^  (\w+):$", action.split("runs:")[0], re.M))
-        self.assertEqual(inputs, {"run", "image", "server"})
+        self.assertEqual(inputs, {"run", "all", "image", "server", "list"})
         for page in PAGES:
             for text in blocks(page, "yaml"):
                 for block in re.findall(r"uses: xmpuspus/peek-quantum@\S+\n\s+with:\n((?:\s+\w+: .+\n)+)", text):

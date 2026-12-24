@@ -10,7 +10,7 @@ From the main folder of the repo:
 python3 -m unittest
 ```
 
-You need Python 3.10 or newer. The tests take about a minute. Each one works in its own temporary folder and removes it at the end.
+You need Python 3.10 or newer. The tests take two or three minutes. Each one works in its own temporary folder and removes it at the end.
 
 On a small system without Python, run the short version:
 
@@ -23,7 +23,7 @@ sh tests/small.sh
 | File | What it proves |
 |---|---|
 | `test_messages.py` | The reader finds the right lock in good messages. The right bytes in the wrong place, cut messages and wrong lengths do not fool it. A second reader in Python agrees on 1,200 damaged messages. |
-| `test_checks.py` | All five checks give the right word, blame the right side, and end with the right number. This holds in every shell on the computer, with Perl and with `nc`. The script removes its files and stops the programs that it started. |
+| `test_checks.py` | All checks give the right word, blame the right side, and end with the right number. This holds in every shell on the computer, with Perl and with `nc`. The script removes its files and stops the programs that it started, also after Control-C. A program that goes around `all` does not get a GOOD. |
 | `test_real.py` | OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock from two messages. The samples from real programs give the right list too. This one needs OpenSSL 3.5 or newer. |
 | `test_docs.py` | The commands and numbers in the documentation are right. |
 | `small.sh` | The main checks also pass on small systems, such as Alpine and Fedora, with their own kind of `nc`. |
