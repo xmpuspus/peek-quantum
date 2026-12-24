@@ -385,19 +385,20 @@ check_many() { # FILE WHAT
   wait
   all=$n n=0 old=0 unknown=0 accepted=0 today=$(date -u +%Y%m%d)
   while read -r kind name until; do
-    n=$((n + 1)); line=$(grep '^\(GOOD\|BAD\|STOP\): ' "$tmp/$n.answer" | sed -n '$p'); answer=${line%%:*} line=${line#*: }
+    passes='' lock=''; n=$((n + 1)); line=$(grep '^\(GOOD\|BAD\|STOP\): ' "$tmp/$n.answer" | sed -n '$p'); answer=${line%%:*} line=${line#*: }
     # For an image, say which tools we checked. They are not the app itself.
     case $kind:$answer in image:GOOD|image:BAD) line="$name: $([ "$answer" = BAD ] && echo old || echo new) lock in$(awk -v w="$answer" '$1 == w { printf " %s", $2 }' "$tmp/$n.answer")";; esac
     case $answer in
-      GOOD) ;;
-      BAD) if [ "$until" ] && [ "$(echo "${until#until }" | tr -d -)" -ge "$today" ]; then
-          if grep -q '^  STOP ' "$tmp/$n.answer"; then unknown=$((unknown + 1)) line="$line (I could not check all of its tools)"
-          else accepted=$((accepted + 1)) line="$line (accepted $until)"; fi
-        else old=$((old + 1)); [ -z "$until" ] || line="$line (you accepted it $until)"; fi;;
+      GOOD) lock=$(lock_in "$line");;
+      BAD) lock=$(lock_in "$line") missing=''; ! grep -q '^  STOP ' "$tmp/$n.answer" || missing=yes line="$line (I could not check all of its tools)"
+        if [ -z "$until" ] || [ "$(echo "${until#until }" | tr -d -)" -lt "$today" ]; then
+          old=$((old + 1)); [ -z "$until" ] || line="$line (you accepted it $until)"
+        elif [ "$missing" ]; then unknown=$((unknown + 1))
+        else accepted=$((accepted + 1)) passes=${until#until } line="$line (accepted $until)"; fi;;
       *) unknown=$((unknown + 1)) answer=STOP;;
     esac
     printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$line"
-    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$(lock_in "$line")" "${until#until }" "$line" >&3
+    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$lock" "$passes" "$line" >&3
   done <"$1"
   echo
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
@@ -407,9 +408,10 @@ check_many() { # FILE WHAT
   [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list."
   good "all $all $what use the new lock."
 }
-row() { comma=; for field; do printf '%s"%s"' "$comma" "$(printf %s "$field" | sed 's/"/""/g')"; comma=,; done; echo; }
+# One row of the table. A spreadsheet runs a cell that starts with one of these signs, and a name can come from somebody else.
+row() { comma=; for field; do printf '%s"%s"' "$comma" "$(printf %s "$field" | tr -d '\000-\037\177' | sed "s/^[=+@-]/'&/; s/\"/\"\"/g")"; comma=,; done; echo; }
 # The name of the lock is behind the last comma of our sentence, for example "github.com accepts only an old lock, X25519."
-lock_in() { case $1 in *"TLS 1.2."*) echo TLS 1.2;; *" lock"*", "*.*) printf '%s\n' "$1" | sed 's/.* lock[^,]*, \([A-Za-z0-9@._-]*\)\..*/\1/; s/\.$//';; esac; }
+lock_in() { case $1 in *"TLS 1.2."*) echo TLS 1.2;; *) printf '%s\n' "$1" | sed -n 's/.* lock[^,]*, \([^,()]*\)\.$/\1/p';; esac; }
 one_check() { # CHECK NAME [until DATE]
   case $3 in ''|"until "20[0-9][0-9]-0[1-9]-[0-3][0-9]|"until "20[0-9][0-9]-1[0-2]-[0-3][0-9]) ;; *) cannot "\"$1 $2 $3\" has an end that I do not know. Write: until 2027-06-30";; esac
   case $3 in *-00|*-3[2-9]|*-02-3[01]|*-0[469]-31|*-11-31) cannot "\"$3\" is not a day.";;
@@ -780,7 +782,7 @@ relay='
       # Keep only the first messages of TLS, and never plain text.
       if ($tunnel && $kept < 70000 && ($back || !-e "$dir/$id.answer")) {
         $bytes =~ /^[\x15\x16]/ || $kept or note("$id.$name", "?"), $kept = 70000;
-        if ($kept < 70000) { note("$id.$name", $bytes); $kept += length $bytes } }
+        if ($kept < 70000) { note("$id.$name", substr $bytes, 0, 70000 - $kept); $kept += length $bytes } }
       my $sent = 0; while ($sent < length $bytes) { $sent += (syswrite $dest, $bytes, length($bytes) - $sent, $sent) || last }
     }
     shutdown $dest, 1; exit
@@ -892,6 +894,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
       else if (c ~ /["\047]/) q = c
       else if (c substr(s, i + 1, 1) == "<<") { w = w "<"; i++; while (substr(s, i + 1, 1) ~ /^[ \t]$/) w = w substr(s, ++i, 1) } }   # as in lex.go of BuildKit
     return all }
+  function known(platform) { return platform !~ /[$]/ ? platform : platform ~ /^[$][{]?(BUILD|TARGET)PLATFORM[}]?$/ ? "" : "unknown" }
   function goes_on(line) { return line ~ /(^|[^\\])\\[ \t]*$/ }   # two backslashes at the end are only text
   function inside(line) {
     if (ends == "") return 0
@@ -901,8 +904,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
 images_in() { # DOCKERFILE
   awk "$scripts"'
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
-    if (platform ~ /[$]/ && platform !~ /^[$][{]?(BUILD|TARGET)PLATFORM[}]?$/) platform = "unknown"
-    if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
+    platform = known(platform); if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
     if (!seen[name " " written " " platform]++) print name, written, platform }
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
   inside(line) { next }
@@ -997,7 +999,7 @@ check_fix() { # DOCKERFILE|IMAGE
       { this = $0; sub(/\r$/, "", this) }
       inside(this) || this ~ /^[ \t]*(#.*)?$/ { print mark $0; mark = ""; next }
       { if (!more) { so_far = ""; step = toupper($1) }
-        its = match(so_far this, /--platform=[^ \t]+/) ? substr(so_far this, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = ""
+        its = match(so_far this, /--platform=[^ \t]+/) ? substr(so_far this, RSTART + 11, RLENGTH - 11) : ""; its = known(its)
         more = goes_on(this); if (more) sub(/\\[ \t]*$/, "", this); else ends = scripts(so_far this) }
       step == "FROM" && its == platform || platform == "" && (step == "COPY" || step == "RUN") { rest = $0; $0 = ""
         while ((i = index(rest, old))) { whole = place($0 substr(rest, 1, i - 1)) && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/

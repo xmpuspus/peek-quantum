@@ -63,7 +63,7 @@ With the word `PEEK`, step 2 is different. Your program connects to the script d
 
 1. The script starts a small proxy on your own computer, and your command uses it for each connection.
 2. The proxy connects to the server that your command wants, and it passes all bytes on in both directions.
-3. It keeps a copy of the first message and of the first answer, and it writes down which program made the connection.
+3. It keeps a copy of the first part of each direction, and it writes down which program made the connection.
 4. When your command ends, the script reads the locks in these messages and prints the table.
 
 If your program offered only old locks, the script then sends the server one message with the new lock. So you see "program side", or "both sides" if the server must change too. If the server does not answer that message, you see "program side at least".

@@ -11,11 +11,13 @@ compatibility: Needs sh, awk, od, and Perl or nc. Works on macOS and Linux.
 
 ## Get the file
 
-Use the `peek.sh` of this repository if you have it. If not, download a fixed version:
+Download it into a new temporary folder. Use a file that is already there only if the user points to it:
 
 ```sh
-curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.3.0/peek.sh
+cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.3.0/peek.sh && pwd
 ```
+
+Then run it from the folder of the project, with the full path of the file.
 
 ## Pick the check
 
@@ -26,17 +28,20 @@ curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.3.0/pe
 | Which servers does this command talk to? | `sh peek.sh all npm install` |
 | Does SSH with this server use the new lock? | `sh peek.sh ssh github.com` |
 | Which tools on this computer are old? | `sh peek.sh` |
-| Can I have a dated table of all of them? | `sh peek.sh csv all.txt > result.csv` |
+| Can I have a dated table of many servers and images? | `sh peek.sh csv all.txt > result.csv` |
 
 Before you run one of these, tell the user what it does:
 
 - `all` really runs the command, to its end. Do not start a service with it.
-- `fix` and `image` download container images and start them.
-- The other checks send one or more first messages to a server and hang up.
+- `fix` and `image` download container images and start them. `list` and `csv` do that too for each line with `image`.
+- `sh peek.sh` alone starts the tools on this computer for a moment. It does not send anything to the internet.
+- The checks of servers and of SSH send first messages to each server and hang up.
 
 ## Report the answer without making it bigger
 
-- GOOD is only about recordings that somebody opens later with a quantum computer. It does not mean that a service is safe from hackers.
+- Repeat the limit that the output gives. For example, `all` can miss a program that ignores the proxy.
+- A GOOD for the tools in an image is not a GOOD for the app in it.
+- GOOD is only about recordings. It does not mean that a service is safe from hackers.
 - BAD does not mean that the connection is unsafe today.
 - STOP means that the script could not tell. Never report it as GOOD.
 - Say which side must change. The output shows it.
@@ -45,8 +50,9 @@ Before you run one of these, tell the user what it does:
 ## Fix what belongs to the user
 
 1. Run the check, and keep its output.
-2. Make the change that the output shows.
-3. Run the tests of the project. A newer image can change more than the lock.
-4. Run the same check again, and show both outputs.
+2. Ask the user before you change a file outside the project, such as `~/.ssh/config`. Ask also before you use `sudo`.
+3. Make the change that the output shows.
+4. Run the tests of the project. A newer image can change more than the lock.
+5. Run the same check again, and show both outputs.
 
 The exact lines for each program are in [docs/fixes.md](https://github.com/xmpuspus/peek-quantum/blob/main/docs/fixes.md).

@@ -13,6 +13,7 @@ import sys
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 from tests.helpers import NEW, OLD, PEEK, REFUSED, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
 from tests.test_messages import packet
@@ -120,6 +121,42 @@ class Server(Case):
         for row in rows:
             self.assertRegex(row[0], r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
             self.assertIn(row[2].split(":")[0], row[6])
+        # Other sentences, and names that a spreadsheet would run.
+        self.write(
+            "list",
+            "server tls\nserver ff\nserver long\nssh me@a.com\nssh old\nimage a until 2099-01-01\nimage b\nserver gone until 2020-01-01\n"
+            "=1+1 x\nserver @a\nserver -a\nserver +a\n",
+        )
+        steps = """one_check() { case $2 in
+          tls) echo "BAD: tls accepts only an old lock, that of TLS 1.2.";;
+          ff) echo "BAD: ff accepts only an old lock, finite-field Diffie-Hellman.";;
+          long) echo "STOP: long has the new lock, but it does not answer a long first message.";;
+          me@a.com) echo "GOOD: ssh and me@a.com use a new lock, sntrup761x25519-sha512@openssh.com.";;
+          old) echo "BAD: ssh and old use an old lock, curve25519-sha256@libssh.org.";;
+          a|b) echo "  BAD   git"; echo "  STOP  curl"; echo "BAD: x";;
+          gone) echo "BAD: gone accepts only an old lock, X25519.";;
+          *) echo "STOP: x";; esac; }; """
+        seen = self.inside(steps + "mkdir t; tmp=$PWD/t; csv=yes; check_list list")
+        rows = [row[1:] for row in csv.reader(seen.splitlines()[1:], strict=True)]
+        part = "old lock in git (I could not check all of its tools)"
+        self.assertEqual(
+            [row[:5] for row in rows],
+            [
+                ["server", "tls", "BAD", "TLS 1.2", ""],
+                ["server", "ff", "BAD", "finite-field Diffie-Hellman", ""],
+                ["server", "long", "STOP", "", ""],
+                ["ssh", "me@a.com", "GOOD", "sntrup761x25519-sha512@openssh.com", ""],
+                ["ssh", "old", "BAD", "curve25519-sha256@libssh.org", ""],
+                ["image", "a", "BAD", "", ""],
+                ["image", "b", "BAD", "", ""],
+                ["server", "gone", "BAD", "X25519", ""],
+                ["'=1+1", "x", "STOP", "", ""],
+                ["server", "'@a", "STOP", "", ""],
+                ["server", "'-a", "STOP", "", ""],
+                ["server", "'+a", "STOP", "", ""],
+            ],
+        )
+        self.assertEqual([row[5] for row in rows[5:7]], [f"a: {part}", f"b: {part}"])
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
@@ -708,6 +745,11 @@ else:
                 self.assertNotIn("secret", done.stdout)
                 self.assertIn("A: b\n\nHTTP/1.1 200 OK\nConnection: close\nContent-Length: 2\n\nok", done.stdout)
 
+    @unittest.skipIf(Path("/proc/net/tcp").exists(), "only a Mac needs lsof")
+    def test_a_broken_lsof(self):
+        path = self.path("perl", "ps", lsof="exit 1")
+        self.check("STOP", self.peek("all", "true", path=path), "lsof does not work here, so I could miss connections.")
+
     def test_programs_in_the_background(self):
         with serve(picks(NEW, OLD)) as new:
             client = " ".join(map(str, self.client()))
@@ -949,6 +991,11 @@ class Fix(Case):
         seen = self.inside("old_tools_in() { :; }; tmp=$PWD/tmp; check_fix Dockerfile")
         self.assertIn("  STOP  a: its platform is in an ARG line", seen)
         self.assertIn("  GOOD  b\n  GOOD  c\n\nSTOP: ", seen)
+        # The line that we did not check stays as it is, also if the same image is on another line.
+        self.write("Dockerfile", f"ARG P=linux/arm64\nFROM {name}\nFROM --platform=$P {name}\nFROM --platform=$BUILDPLATFORM {name} AS c\n")
+        seen = self.inside("old_tools_in() { case $1 in *bookworm) printf 'git ';; esac; }; tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertIn(f"\n+FROM python:3.12-trixie\n FROM --platform=$P {name}\n", seen)
+        self.assertIn("\n+FROM --platform=$BUILDPLATFORM python:3.12-trixie AS c\n", seen)
         # Docker must hear about the platform each time.
         docker = f'case $1 in image) exit 1;; pull|run) echo "$*" >>{self.dir}/words; echo curl;; esac'
         self.write("Dockerfile", f"FROM --platform=linux/arm64 {name}\n")

@@ -10,6 +10,7 @@ permissions: {}
 
 jobs:
   publish:
+    if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -24,12 +25,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The bundle must hold the files of this tag, and nothing else.
+      # The bundle must hold the files of this tag, and nothing else. The entry must point to this bundle.
       - run: |
+          test "v$(jq -r .version mcp/server.json)" = "$TAG"
+          test "$(jq -r '.packages[0].identifier' mcp/server.json)" = "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/peek-quantum.mcpb"
           gh release download "$TAG" --pattern peek-quantum.mcpb
-          mkdir bundle && unzip -q peek-quantum.mcpb -d bundle
-          mkdir expected && cp peek.sh LICENSE mcp/server.pl mcp/manifest.json expected/
-          diff -r expected bundle
+          sh mcp/pack.sh expected.mcpb
+          for name in peek-quantum expected; do unzip -q "$name.mcpb" -d "$name"; done
+          test -z "$(find peek-quantum ! -type f ! -type d)"
+          diff -r expected peek-quantum
       - run: |
           curl -fsSL -o tool.tar.gz "$TOOL"
           echo "$TOOL_SHA256  tool.tar.gz" | sha256sum -c -

@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import unittest
+import zipfile
 
 from tests.helpers import NEW, OLD, PEEK, ROOT, Case, picks, serve
 
@@ -15,15 +16,15 @@ HAS_JSON = shutil.which("perl") and not subprocess.run(["perl", "-MJSON::PP", "-
 
 @unittest.skipUnless(HAS_JSON, "needs the full Perl")
 class Mcp(Case):
-    def talk(self, *requests):
+    def talk(self, *requests, file=SERVER):
         """Send each request on a line of its own, and return the answers by their id."""
         lines = [r if isinstance(r, str) else json.dumps({"jsonrpc": "2.0", **r}) for r in requests]
-        done = subprocess.run(["perl", SERVER], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=90, check=False)
+        done = subprocess.run(["perl", file], input="\n".join(lines) + "\n", capture_output=True, text=True, timeout=90, check=False)
         self.assertEqual((done.returncode, done.stderr), (0, ""))
         return [json.loads(line) for line in done.stdout.splitlines()]
 
-    def call(self, name, **arguments):
-        [answer] = self.talk({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+    def call(self, name, file=SERVER, **arguments):
+        [answer] = self.talk({"id": 1, "method": "tools/call", "params": {"name": name, "arguments": arguments}}, file=file)
         return answer["result"]
 
     def test_a_client_with_a_handshake(self):
@@ -57,6 +58,40 @@ class Mcp(Case):
                 self.assertIn(f"{word}: ", result["content"][0]["text"])
                 self.assertIn("GOOD does not mean that the service is safe", result["content"][0]["text"])
 
+    def test_the_words_and_the_end_of_the_script(self):
+        # Another script takes the place of peek.sh, so that we see its words and decide how it ends.
+        server = self.dir / "server.pl"
+        shutil.copy(SERVER, server)
+
+        def with_script(steps, name="check_this_computer", **arguments):
+            self.write("peek.sh", "# Version 1.2.3,\n" + steps)
+            result = self.call(name, file=server, **arguments)
+            return result["structuredContent"]["answer"], result["content"][0]["text"]
+
+        for name, arguments, words in (
+            ("check_servers", {"servers": ["a.com", "b.com:8443"]}, "server a.com b.com:8443"),
+            ("check_ssh", {"server": "a.com"}, "ssh a.com"),
+            ("check_this_computer", {}, ""),
+        ):
+            answer, text = with_script('echo "GOOD: [$*]"', name, **arguments)
+            self.assertEqual((answer, text.splitlines()[0]), ("GOOD", f"GOOD: [{words}]"))
+            self.assertEqual("Your terminal can use other ones" in text, not words)
+        for steps, want in (
+            ("echo BAD: x; exit 1", "BAD"),
+            ("echo STOP: x; exit 2", "STOP"),
+            # An answer needs the right word and the right end. A script that something killed has neither.
+            ("kill -9 $$", "STOP"),
+            ("echo GOOD: x; kill -9 $$", "STOP"),
+            ("exit 0", "STOP"),
+            ("exit 1", "STOP"),
+            ("echo GOOD: x; exit 1", "STOP"),
+            ("echo BAD: x; exit 0", "STOP"),
+        ):
+            with self.subTest(steps):
+                answer, text = with_script(steps)
+                self.assertEqual(answer, want)
+                self.assertIn(f"{want}: ", text)
+
     def test_input_cannot_start_a_command(self):
         ran = self.dir / "ran"
         for name, arguments in (
@@ -64,6 +99,7 @@ class Mcp(Case):
             ("check_servers", {"servers": [f"a.com;touch {ran}"]}),
             ("check_servers", {"servers": ["a.com until 2099-01-01"]}),
             ("check_servers", {"servers": []}),
+            ("check_servers", {"servers": ["a.com"] * 17}),
             ("check_servers", {"servers": "a.com"}),
             ("check_servers", {"servers": [{"a": 1}]}),
             ("check_servers", {"servers": ["-h"]}),
@@ -87,6 +123,15 @@ class Mcp(Case):
             {"id": 3},
         )
         self.assertEqual([a["error"]["code"] for a in answers], [-32700, -32600, -32600, -32601, -32602])
+
+    @unittest.skipUnless(shutil.which("zip"), "needs zip")
+    def test_the_bundle_has_four_files(self):
+        file = self.dir / "a.mcpb"
+        subprocess.run(["sh", ROOT / "mcp/pack.sh", file], check=True, capture_output=True, cwd=self.dir)
+        with zipfile.ZipFile(file) as bundle:
+            found = {name: bundle.read(name) for name in bundle.namelist()}
+        files = [PEEK, ROOT / "LICENSE", SERVER, ROOT / "mcp/manifest.json"]
+        self.assertEqual(found, {path.name: path.read_bytes() for path in files})
 
     def test_the_bundle_says_the_same(self):
         manifest = json.loads((ROOT / "mcp/manifest.json").read_text())

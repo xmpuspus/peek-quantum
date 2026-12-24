@@ -174,7 +174,7 @@ You can also copy `peek.sh` into your repo and call it from any build system. [H
 
 Then ask, for example: "Which of these servers still have an old lock: github.com, gitlab.com, example.com?"
 
-The checks run on your own computer, and not on a server of ours. The MCP server has only the checks that do not start your programs or images.
+The checks run on your own computer, and not on a server of ours. The MCP server can check servers, SSH, and the tools on this computer. It does not start your own programs or images.
 
 ## It checks one thing, and not everything
 

@@ -23,6 +23,7 @@ my %me = (name => "peek-quantum", title => "peek-quantum", version => $version);
 my $limits = "This answer is only about recordings: can somebody record the connection now and open it later with a quantum computer? "
   . "GOOD does not mean that the service is safe from hackers. BAD does not mean that it is unsafe today. STOP means unknown. "
   . "Not checked: the certificate, passwords, stored data and HTTP/3.";
+my $here_only = "These are the tools that this app can find. Your terminal can use other ones.";
 my $host = {type => "string", description => "A host name, with a port if it is not the usual one. Example: example.com:8443"};
 my %local = (readOnlyHint => JSON::PP::true, destructiveHint => JSON::PP::false, openWorldHint => JSON::PP::false);
 my %online = (%local, openWorldHint => JSON::PP::true);
@@ -32,7 +33,7 @@ my @tools = (
     title => "Check HTTPS servers for post-quantum key exchange",
     description => "Tests if each server accepts post-quantum key exchange (ML-KEM) over TLS, from this computer. "
       . "It sends up to three first messages to each address of a server and hangs up. It does not judge the security of the service.",
-    inputSchema => {type => "object", properties => {servers => {type => "array", items => $host, minItems => 1, maxItems => 40}},
+    inputSchema => {type => "object", properties => {servers => {type => "array", items => $host, minItems => 1, maxItems => 16}},
       required => ["servers"], additionalProperties => JSON::PP::false},
     annotations => \%online,
   },
@@ -49,7 +50,7 @@ my @tools = (
     name => "check_this_computer",
     title => "Check the tools on this computer",
     description => "Tests which tools on this computer, such as git, curl and python3, offer post-quantum key exchange. "
-      . "It does not send anything to the internet.",
+      . "It starts each tool for a moment, and it does not send anything to the internet. $here_only",
     inputSchema => {type => "object", additionalProperties => JSON::PP::false},
     annotations => \%local,
   },
@@ -59,10 +60,12 @@ my @tools = (
 sub peek {
   local %ENV = (%ENV, NO_COLOR => 1);
   $ENV{PATH} = join ":", grep { defined && length } $ENV{PATH}, qw(/opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin);
-  open my $out, "-|", "sh", $peek, @_ or return ("STOP: I cannot start peek.sh.", 2);
+  open my $out, "-|", "sh", $peek, @_ or return ("STOP: I cannot start peek.sh.", "STOP");
   my $text = do { local $/; <$out> } // "";
   close $out;
-  return ($text, $? >> 8);
+  # The end of the script and its last word must say the same. If something stopped it, that is not an answer.
+  for (["GOOD", 0], ["BAD", 1]) { return ($text, $_->[0]) if $? == $_->[1] << 8 && $text =~ /^$_->[0]: /m }
+  return ($text =~ /^STOP: /m ? $text : "${text}STOP: something stopped the check, so I do not have an answer.", "STOP");
 }
 
 # A host name, an address, or [::1], and a port. Refuse the rest, because "-o" would be an option of ssh.
@@ -74,16 +77,17 @@ sub call {
   my @words;
   if ($name eq "check_servers") {
     my $list = ref $in->{servers} eq "ARRAY" ? $in->{servers} : [];
-    return ("Give me 1 to 40 host names in \"servers\".", undef) if !@$list || @$list > 40;
+    return ("Give me 1 to 16 host names in \"servers\".", undef) if !@$list || @$list > 16;
     for (@$list) { return ("One of the servers is not a host name. Write it like example.com or example.com:8443.", undef) if !is_host($_) }
     @words = ("server", @$list);
   } elsif ($name eq "check_ssh") {
     return ("Give me one host name in \"server\", such as github.com.", undef) if !is_host($in->{server}) || $in->{server} =~ /:/;
     @words = ("ssh", $in->{server});
   } elsif ($name ne "check_this_computer") { return }
-  my ($text, $code) = peek(@words);
+  my ($text, $answer) = peek(@words);
   $text =~ s/\s+\z//;
-  return ("$text\n\n$limits", {answer => $code == 0 ? "GOOD" : $code == 1 ? "BAD" : "STOP", checked_at => scalar gmtime() . " UTC"});
+  $text .= "\n\n$here_only" if !@words;
+  return ("$text\n\n$limits", {answer => $answer, checked_at => scalar gmtime() . " UTC"});
 }
 
 my $json = JSON::PP->new->utf8->canonical;
