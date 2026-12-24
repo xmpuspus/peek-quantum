@@ -1565,13 +1565,13 @@ class Tools(Case):
     def test_it_stays_on_this_computer(self):
         """Every address that a tool gets is this computer."""
         names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
-        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}} $NO_PROXY" >>{self.dir}/asked')
-        fakes["keytool"] = f'echo "java $* $NO_PROXY" >>{self.dir}/asked; exit 1'  # it comes with every java
+        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}} $NO_PROXY,$no_proxy" >>{self.dir}/asked')
+        fakes["keytool"] = f'echo "java $* $NO_PROXY,$no_proxy" >>{self.dir}/asked; exit 1'  # it comes with every java
         self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
         asked = (self.dir / "asked").read_text().splitlines()
         self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
         for line in asked:
-            self.assertRegex(line, r"127\.0\.0\.1:\d+.* 127\.0\.0\.1$")
+            self.assertRegex(line, r"127\.0\.0\.1:\d+.* 127\.0\.0\.1,127\.0\.0\.1$")
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
     def test_a_proxy_in_the_settings_of_a_tool(self):

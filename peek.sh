@@ -584,7 +584,7 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
   fi
   # A tool can have a proxy in its own settings too. It must come to us and not go there, so four tools get a switch below.
   # wget starts twice if it must: BusyBox does not know --no-proxy, and it does not read a settings file.
-  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; export NO_PROXY="$here" no_proxy="$here"; }
+  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; for name in NO_PROXY no_proxy; do export "$name=$here"; done; }
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in
