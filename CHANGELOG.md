@@ -2,7 +2,7 @@
 
 ## 0.3.1
 
-- The check of this computer works also if `git`, `curl` or `wget` has a proxy in its own settings, as on many company computers. Before, the tool asked that proxy, and the answer was STOP.
+- On many company computers, `git`, `curl`, `wget` or `kubectl` has a proxy in its own settings. The check of the tools, on this computer and in an image, works there now. Before, the tool asked that proxy, and the answer was STOP.
 
 ## 0.3.0
 

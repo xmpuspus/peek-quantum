@@ -1574,20 +1574,28 @@ class Tools(Case):
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
     def test_a_proxy_in_the_settings_of_a_tool(self):
+        inside = self.path(docker=self.DOCKER.replace("DIR", str(self.dir)), uname="echo Linux")
+        kube = "clusters: [{name: c, cluster: {proxy-url: 'http://PROXY'}}]\ncontexts: [{name: c, context: {cluster: c}}]\n"
         seen = []
         with serve(lambda line: seen.append(line.recv(99))) as proxy:
-            self.write("gitconfig", f"[http]\n\tproxy = http://{proxy}\n")
-            self.write(".curlrc", f"proxy = http://{proxy}\n")
-            self.write(".wgetrc", f"https_proxy = http://{proxy}\n")
-            done = self.peek(HOME=str(self.dir), GIT_CONFIG_GLOBAL=str(self.dir / "gitconfig"), wait=5)
+            # A company often gives a list of exceptions too, and this computer is not in it.
+            self.write(".curlrc", f"proxy = http://{proxy}\nnoproxy = example.com\n")
+            settings = {
+                "HOME": str(self.dir),
+                "CURL_HOME": str(self.dir),
+                "GIT_CONFIG_GLOBAL": self.write("gitconfig", f"[http]\n\tproxy = http://{proxy}\n"),
+                "WGETRC": self.write("wgetrc", f"https_proxy = http://{proxy}\nno_proxy = example.com\n"),
+                "KUBECONFIG": self.write("kube", kube.replace("PROXY", proxy) + "current-context: c\n"),
+            }
+            here = self.peek(**settings, wait=10)
+            image = self.peek("image", "has-tools", **settings, path=f"{inside}:{os.environ['PATH']}", wait=10)
         self.assertEqual(seen, [], "the proxy must not hear from us")
-        for tool in "git", "curl", "wget":
-            if shutil.which(tool):
-                self.assertRegex(done.stdout, rf"(?m)^  (GOOD|BAD) +{tool} ")
+        for done in here, image:
+            self.assertRegex(done.stdout, "(GOOD|BAD) +curl", done.stderr)
+            self.assertNotRegex(done.stdout, "STOP +(git|curl|wget|kubectl) ")
 
-    def test_image(self):
-        # A stand-in for docker: it drops its own words, and runs the command here.
-        docker = r"""
+    # A stand-in for docker: it drops its own words, and runs the command here.
+    DOCKER = r"""
 case $1 in
   info) echo "Operating System: Test Linux";;
   image) [ "$2$3" != inspectnothing ] || exit 1
@@ -1604,7 +1612,10 @@ case $1 in
     [ "$image" != bare ] || { echo "no sh in here" >&2; exit 127; }
     [ "$image" != liar ] || { echo "../../oops"; echo oops; exit; }
     exec $entry "$@";;
-esac""".replace("DIR", str(self.dir))
+esac"""
+
+    def test_image(self):
+        docker = self.DOCKER.replace("DIR", str(self.dir))
         fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
         done = self.peek("image", "has-tools", path=path, wait=5)

@@ -582,13 +582,14 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
     exit
   fi
+  [ $# -gt 0 ] || unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
   # A tool can have a proxy in its own settings too, such as http.proxy of git. It must come to us and not go there.
-  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; export NO_PROXY="$here" no_proxy="$here"; }
+  set -- "$@" env "NO_PROXY=$here" "no_proxy=$here"
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in
     git) set -- "$@" git ls-remote "https://$to/x";;
-    curl) set -- "$@" curl -sk -m 5 "https://$to/";;
+    curl) set -- "$@" curl -sk --noproxy "$here" -m 5 "https://$to/";;
     wget) set -- "$@" wget -q -T 5 -O /dev/null "https://$to/";;
     openssl) set -- "$@" openssl s_client -connect "$to";;
     python3) set -- "$@" python3 -c "import urllib.request as r; r.urlopen('https://$to/', timeout=5)";;
@@ -600,7 +601,7 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     cargo) set -- "$@" cargo search --index "sparse+https://$to/" x;;
     gh) set -- "$@" env GH_TOKEN=not-a-token gh api "https://$to/";;
     docker) set -- "$@" docker manifest inspect "$to/x:1";;
-    kubectl) set -- "$@" kubectl "--server=https://$to" --token=not-a-token version;;
+    kubectl) set -- "$@" env KUBECONFIG=/dev/null kubectl "--server=https://$to" --token=not-a-token version;;
     aws) set -- "$@" aws --endpoint-url "https://$to" --region us-east-1 --no-sign-request sts get-caller-identity;;
   esac
   catch "$@"

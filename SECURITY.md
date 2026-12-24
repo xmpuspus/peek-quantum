@@ -23,7 +23,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - `all` can miss a program that ignores the proxy and connects for a very short time.
 - `all` can also miss a program that uses UDP, as some HTTP/3 programs do.
 - `all` can miss a program that `sudo` leaves in the background.
-- `fix` checks an image for the platform of this computer, if the Dockerfile does not give another one. A build for another platform can get other programs.
+- If the Dockerfile does not give a platform, `fix` checks the image that Docker picks for this computer. A build for another platform can get other programs.
 - It looks up the name of the server itself. Options such as `curl --resolve` can send your program to another address.
 - It does not check who the server is. A dishonest server can pick the new lock and then not use it.
 - Somebody on the way can change the first answer.
