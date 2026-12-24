@@ -154,7 +154,7 @@ sh peek.sh run ./my-app --url https://PEEK/
 An update of a base image can bring the old lock back, and your app does not notice it. This job does:
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.3.0
+- uses: xmpuspus/peek-quantum@v0.3.1
   with:
     image: my-app:latest
     run: python -c "import requests; requests.get('https://example.com')"
@@ -206,7 +206,7 @@ This project is one file that you can read and paste. It answers in plain words,
 ## You can test it yourself
 
 - OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock each time.
-- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 202 connections](tests/recorder.txt). In 3 of the commands, the recorder saw more, and `all` warned each time.
+- We compared `all` with a packet recorder on 20 real commands. [Both saw the same 205 connections](tests/recorder.txt). In 2 of the commands, the recorder saw more, and `all` warned each time.
 - A second reader, written in Python, agrees on 1,200 damaged messages.
 - Servers that hang, answer in pieces, or pick a lock that your program did not offer do not get GOOD.
 - All tests run on macOS and Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).

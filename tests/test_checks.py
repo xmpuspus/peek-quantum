@@ -813,6 +813,48 @@ else:
             # These belong to root on a Mac, but they do not connect to a server.
             self.check("GOOD", self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; ps -A >/dev/null; sleep 0.2"))
 
+    def test_a_program_that_starts_does_not_hide(self):
+        # Linux closes /proc/PID/fd while a program starts, also for its own user. A copy of that folder makes this moment last.
+        if not os.getuid():
+            self.skipTest("root can open every folder")
+        proc = self.dir / "proc"
+        fd = proc / "7/fd"
+        fd.mkdir(parents=True)
+        (fd / "0").symlink_to("/dev/null")
+        self.addCleanup(lambda: (proc / "8/fd").chmod(0o755))
+        (proc / "self").mkdir()
+        (proc / "self/stat").touch()
+        text = PEEK.read_text()
+        code = text[text.index("  sub look {") : text.index("  my $looks = 0;")].replace("/proc", str(proc))
+        wait = "select undef, undef, undef, 0.001 if $more > 100"
+        owner = f'(stat "{proc}/$pid")[4]'
+        for part in wait, owner:
+            self.assertIn(part, code)
+        opens = code.replace(wait, f'chmod 0755, "{fd}" if $more > 100')
+        ended = code.replace(wait, f'(chmod 0755, "{fd}"), unlink "{fd}/0" if $more > 100')
+        gone = code.replace(wait, f'rename "{proc}/7", "{proc}/8" if $more > 100')
+        for steps, user, want in (
+            (opens, "$>", "open"),
+            (code, "$>", "hidden"),
+            (opens, "$> + 1", "hidden"),
+            (opens.replace(owner, "$> + 1"), "$>", "hidden"),  # sudo has another user right after its start
+            (ended, "$>", "hidden"),  # root in a container can open the empty folder of a program that ended
+            (gone, "$>", "hidden"),
+        ):
+            steps += f'print hidden(7, {user}, "S", "a program") ? "hidden" : "open"'
+            for mode in 0, 0o400:  # Linux refuses the folder, or only the files in it
+                if not fd.exists():
+                    (proc / "8").rename(proc / "7")
+                fd.chmod(0o755)
+                if not os.path.lexists(fd / "0"):
+                    (fd / "0").symlink_to("/dev/null")
+                fd.chmod(mode)
+                done = subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True)
+                self.assertEqual(done.stdout, want, (mode, steps))
+        # The folder is still gone. A program that was gone before our first look does not count.
+        self.assertFalse(fd.exists())
+        self.assertEqual(subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True).stdout, "open")
+
     def test_without_input(self):
         # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.
         done = subprocess.run(["sh", "-c", 'sh "$0" all true <&-', PEEK], capture_output=True, text=True, check=False)
@@ -1530,10 +1572,11 @@ class Tools(Case):
         self.assertIn("puts an old one first", done.stdout)
 
     def test_all_good(self):
-        fakes = self.tools(curl=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
+        fakes = self.tools(curl=(NEW, OLD), wget=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
+        fakes["wget"] = f'[ "$1" != --no-proxy ] || exit 1\n{fakes["wget"]}'  # as BusyBox does
         path = self.path("perl", "nc", **fakes)
         done = self.peek(path=path, wait=5, HOME=str(self.dir))
-        self.check("GOOD", done, "2 of 2 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
+        self.check("GOOD", done, "3 of 3 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
         self.assertNotIn(str(self.dir), done.stdout, "a screenshot must not show the name of the user")
 
     def test_one_unknown_tool_is_not_good(self):
@@ -1564,18 +1607,38 @@ class Tools(Case):
     def test_it_stays_on_this_computer(self):
         """Every address that a tool gets is this computer."""
         names = [t for t in PEEK.read_text().split('tools="')[1].split('"')[0].split() if t != "ssh"]
-        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}}" >>{self.dir}/asked')
-        fakes["keytool"] = f'echo "java $*" >>{self.dir}/asked; exit 1'  # it comes with every java
+        fakes = dict.fromkeys(names, f'echo "$0 $* ${{GOPROXY:-}} $NO_PROXY,$no_proxy" >>{self.dir}/asked')
+        fakes["keytool"] = f'echo "java $* $NO_PROXY,$no_proxy" >>{self.dir}/asked; exit 1'  # it comes with every java
         self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=10)
         asked = (self.dir / "asked").read_text().splitlines()
         self.assertEqual(sorted(line.split()[0].split("/")[-1] for line in asked), sorted(names))
         for line in asked:
-            self.assertRegex(line, r"127\.0\.0\.1:\d+")
+            self.assertRegex(line, r"127\.0\.0\.1:\d+.* 127\.0\.0\.1,127\.0\.0\.1$")
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
-    def test_image(self):
-        # A stand-in for docker: it drops its own words, and runs the command here.
-        docker = r"""
+    def test_a_proxy_in_the_settings_of_a_tool(self):
+        inside = self.path(docker=self.DOCKER.replace("DIR", str(self.dir)), uname="echo Linux", env="exit 127")  # few have env
+        kube = "clusters: [{name: c, cluster: {proxy-url: 'http://PROXY'}}]\ncontexts: [{name: c, context: {cluster: c}}]\n"
+        seen = []
+        with serve(lambda line: seen.append(line.recv(99))) as proxy:
+            # A company often gives a user name or a list of exceptions too, and this computer is not in the list.
+            self.write(".curlrc", f"proxy = http://{proxy}\nnoproxy = example.com\n")
+            settings = {
+                "HOME": str(self.dir),
+                "CURL_HOME": str(self.dir),
+                "GIT_CONFIG_GLOBAL": self.write("gitconfig", f"[http]\n\tproxy = http://employee@{proxy}\n"),
+                "WGETRC": self.write("wgetrc", f"https_proxy = http://{proxy}\nno_proxy =\n"),
+                "KUBECONFIG": self.write("kube", kube.replace("PROXY", proxy) + "current-context: c\n"),
+            }
+            here = self.peek(**settings, wait=10)
+            image = self.peek("image", "has-tools", **settings, path=f"{inside}:{os.environ['PATH']}", wait=10)
+        self.assertEqual(seen, [], "the proxy must not hear from us")
+        for tool in filter(shutil.which, ("git", "curl", "wget", "kubectl")):
+            for done in here, image:
+                self.assertRegex(done.stdout, rf"(?m)^  (GOOD|BAD) +{tool}\b", done.stderr)
+
+    # A stand-in for docker: it drops its own words, and runs the command here.
+    DOCKER = r"""
 case $1 in
   info) echo "Operating System: Test Linux";;
   image) [ "$2$3" != inspectnothing ] || exit 1
@@ -1592,7 +1655,10 @@ case $1 in
     [ "$image" != bare ] || { echo "no sh in here" >&2; exit 127; }
     [ "$image" != liar ] || { echo "../../oops"; echo oops; exit; }
     exec $entry "$@";;
-esac""".replace("DIR", str(self.dir))
+esac"""
+
+    def test_image(self):
+        docker = self.DOCKER.replace("DIR", str(self.dir))
         fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
         done = self.peek("image", "has-tools", path=path, wait=5)

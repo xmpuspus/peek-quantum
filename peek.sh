@@ -16,7 +16,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.3.0, MIT License
+# Version 0.3.1, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -582,13 +582,15 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
     exit
   fi
-  [ $# -gt 0 ] || unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
+  # A tool can have a proxy in its own settings too. It must come to us and not go there, so four tools get a switch below.
+  # wget starts twice if it must: BusyBox does not know --no-proxy, and it does not read a settings file.
+  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; for name in NO_PROXY no_proxy; do export "$name=$here"; done; }
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in
-    git) set -- "$@" git ls-remote "https://$to/x";;
-    curl) set -- "$@" curl -sk -m 5 "https://$to/";;
-    wget) set -- "$@" wget -q -T 5 -O /dev/null "https://$to/";;
+    git) set -- "$@" git -c http.proxy= ls-remote "https://$to/x";;
+    curl) set -- "$@" curl -sk --noproxy "$here" -m 5 "https://$to/";;
+    wget) set -- "$@" sh -c 'wget --no-proxy "$@" || wget "$@"' sh -q -T 5 -O /dev/null "https://$to/";;
     openssl) set -- "$@" openssl s_client -connect "$to";;
     python3) set -- "$@" python3 -c "import urllib.request as r; r.urlopen('https://$to/', timeout=5)";;
     node) set -- "$@" node -e "require('https').get('https://$to/').on('error', () => {})";;
@@ -599,7 +601,7 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     cargo) set -- "$@" cargo search --index "sparse+https://$to/" x;;
     gh) set -- "$@" env GH_TOKEN=not-a-token gh api "https://$to/";;
     docker) set -- "$@" docker manifest inspect "$to/x:1";;
-    kubectl) set -- "$@" kubectl "--server=https://$to" --token=not-a-token version;;
+    kubectl) set -- "$@" kubectl --kubeconfig=/dev/null "--server=https://$to" --token=not-a-token version;;
     aws) set -- "$@" aws --endpoint-url "https://$to" --region us-east-1 --no-sign-request sts get-caller-identity;;
   esac
   catch "$@"
@@ -699,10 +701,19 @@ relay='
     : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=,uid=,state=,ucomm=` }
   # Does the system hide the connections of this program from us? It does that if the program runs as another user, for example with
   # sudo. In a container, even root cannot see them. The programs with these names do not connect to a server.
+  # On Linux, one of our own programs looks like that too, for a tiny moment while it starts. So look again until it is clear.
+  # After a refusal, it is open only if we can read one of its files. In each other case we count it as hidden: it has another
+  # user by now, as with sudo, or it is gone. A program that ended has an empty folder, and root can open that one.
+  sub look { opendir my $list, "/proc/$_[0]/fd" or return $! == 13 ? "refused" : ""; my ($one) = grep /\d/, readdir $list;
+    return "" if !defined $one; defined readlink("/proc/$_[0]/fd/$one") ? "open" : $! == 13 ? "refused" : "" }
   sub hidden { my ($pid, $uid, $state, $name) = @_; return 0 if $state =~ /^Z/ || $name =~ /^(ps|top|crontab|ssh-agent|gpg-agent)$/;
     return $> && $uid != $> if !-r "/proc/self/stat";
-    opendir my $list, "/proc/$pid/fd" or return $! == 13; my ($one) = grep /\d/, readdir $list;
-    defined $one && !defined readlink("/proc/$pid/fd/$one") && $! == 13 }
+    return 0 if look($pid) ne "refused";
+    for my $more (1 .. 120) {
+      my $owner = (stat "/proc/$pid")[4]; return 1 if $uid != $> || !defined $owner || $owner != $>;
+      select undef, undef, undef, 0.001 if $more > 100;
+      return 0 if look($pid) eq "open" }
+    1 }
   my $looks = 0; my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
   sub grow {
     my @all = all(); my %here = map { $_->[0] => $_->[2] } @all; my $command = text("$dir/command"); $family{$command} = 1 if $command;
