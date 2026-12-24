@@ -757,7 +757,7 @@ relay='
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
     my $first = 1;
     while (sysread $from, my $bytes, 65536) {
-      $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^(HTTP/1\.\d [2-5][^\r\n]*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
+      $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^((?:HTTP/1\.\d 1(?:.+\r\n)+\r\n)*HTTP/1\.\d [2-5].*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
       if (!$tunnel && !$back && $chunked) {
         ($part, $bytes) = ($part . $bytes, "");
         while (length $part) {
@@ -866,17 +866,24 @@ check_all() { # COMMAND...
 
 # Print each image that a Dockerfile starts from, the same name as it is written there, and its --platform. The names differ if
 # there is a variable, because we put in the value of its ARG line. Leave out the stages of the file itself.
-# A step can hold scripts or files (<<END). As Docker does, read the step word by word: "<<" counts only at the start of a word.
-# The list "ends" has the last line of each one. With <<-END it starts with "-", and then tabs in front of the last line are fine.
+# A step can hold scripts or files (<<END). These are the rules of Docker (parser.go and lex.go in BuildKit): read the step word by
+# word. "<<" counts only at the start of a word, and spaces can follow it. The list "ends" has the last line of each script. With
+# <<-END it starts with "-", and then tabs in front of the last line are fine.
 # shellcheck disable=SC2016
-scripts='function scripts(s,  i, c, q, w, all) {
+scripts='function scripts(s,  i, c, q, w, sign, all) {
     if (toupper(s) !~ /^[ \t]*(ONBUILD[ \t]+)?(RUN|COPY|ADD)[ \t]/) return ""
     for (i = 1; i <= length(s) + 1; i++) { c = substr(s, i, 1)
       if (q == "" && c ~ /^[ \t]?$/) {
-        if (w ~ /^[0-9]*<<-?[^<-][^<]*$/) { sub(/^[0-9]*<</, "", w); gsub(/["\047\\]/, "", w); all = all (w ~ /^-/ ? "" : "=") w "\n" }
+        if (sub(/^[0-9]*<</, "", w)) { sign = sub(/^-/, "", w) ? "-" : "="; sub(/^[ \t]+/, "", w)
+          gsub(/["\047\\]/, "", w); if (w ~ /^[^<]+$/) all = all sign w "\n" }
         w = ""; continue }
-      w = w c; if (c == "\\" && q != "\047") w = w substr(s, ++i, 1); else if (q != "") { if (c == q) q = "" } else if (c ~ /["\047]/) q = c }
+      w = w c
+      if (c == "\\" && q != "\047") w = w substr(s, ++i, 1)
+      else if (q != "") { if (c == q) q = "" }
+      else if (c ~ /["\047]/) q = c
+      else if (c substr(s, i + 1, 1) == "<<") { w = w "<"; i++; while (substr(s, i + 1, 1) ~ /^[ \t]$/) w = w substr(s, ++i, 1) } }
     return all }
+  function goes_on(line) { return line ~ /(^|[^\\])\\[ \t]*$/ }   # two backslashes at the end are only text
   function inside(line) {
     if (ends == "") return 0
     if (ends ~ /^-/) sub(/^\t+/, "", line)
@@ -890,7 +897,7 @@ images_in() { # DOCKERFILE
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
   inside(line) { next }
   { if (line ~ /^[ \t]*(#.*)?$/) next
-    line = held line; held = ""; if (sub(/\\[ \t]*$/, "", line)) { held = line; next }   # a step can have several lines
+    line = held line; held = ""; if (goes_on(line)) { sub(/\\[ \t]*$/, "", line); held = line; next }
     n = split(line, w, /[ \t]+/); i = (w[1] == "") + 1; key = toupper(w[i]) }
   { ends = scripts(line) }
   key == "ARG" && !from { for (i++; i <= n; i++) if ((at = index(w[i], "="))) { v = substr(w[i], at + 1); gsub(/["\047]/, "", v); value[substr(w[i], 1, at - 1)] = v } }
@@ -935,6 +942,9 @@ fewer() { # NEW OLD
 }
 
 check_fix() { # DOCKERFILE|IMAGE
+  # A step goes on after a "\" at the end of a line. A file can choose another sign for this, and we could then miss an image.
+  [ ! -f "$1" ] || awk '{ sub(/\r$/, "") } tolower($0) ~ /^[^a-z]*escape[ \t]*=[ \t]*`/ { odd = 1 } !/^[ \t]*(#.*)?$/ { last = $0 }
+    END { exit odd || last ~ /(^|[^\\])\\[ \t]*$/ }' "$1" || cannot "I cannot read $1." "It has an \"# escape\" line, or its last line ends with a \"\\\"."
   if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images"
   [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
   [ ! -f "$1" ] || cp "$1" "$tmp/new"
@@ -974,7 +984,7 @@ check_fix() { # DOCKERFILE|IMAGE
       { this = $0; sub(/\r$/, "", this) }
       inside(this) || this ~ /^[ \t]*(#.*)?$/ { print mark $0; mark = ""; next }
       { if (!more) { so_far = ""; step = toupper($1); its = match($0, /--platform=[^ \t]+/) ? substr($0, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = "" }
-        more = sub(/\\[ \t]*$/, "", this); if (!more) ends = scripts(so_far this) }
+        more = goes_on(this); if (more) sub(/\\[ \t]*$/, "", this); else ends = scripts(so_far this) }
       step == "FROM" && its == platform || platform == "" && (step == "COPY" || step == "RUN") { rest = $0; $0 = ""
         while ((i = index(rest, old))) { whole = place($0 substr(rest, 1, i - 1)) && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/
           $0 = $0 substr(rest, 1, i - 1) (whole ? new : old); rest = substr(rest, i + length(old)) }

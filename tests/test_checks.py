@@ -16,6 +16,8 @@ from concurrent.futures import ThreadPoolExecutor
 from tests.helpers import NEW, OLD, PEEK, REFUSED, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
 from tests.test_messages import packet
 
+LAST = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
 
 def slow(data, size=9, pause=0.002):
     def answer(line):
@@ -606,7 +608,7 @@ class Whole(Case):
                     while data := line.recv(9999):
                         seen[name] += data
                         if data.endswith((b"\r\n\r\n", b"end")) or data == b"\r\n":
-                            line.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                            line.sendall(LAST)
 
             return answer
 
@@ -664,6 +666,18 @@ else:
                 self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
                 end = b"card=1234, then \r\n3\r\nend\r\n0\r\nA: b\r\n\r\n" if kind == "chunked" else b", then end"
                 self.assertTrue(seen["a"].endswith(end), seen["a"])
+
+    def test_an_answer_in_two_parts(self):
+        def early(line):
+            apart = b"/apart" in line.recv(999)
+            line.sendall(b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n" + (b"" if apart else LAST))
+            time.sleep(0.3)
+            line.sendall(LAST if apart else b"")
+
+        with serve(early) as server:
+            for path in "together", "apart":
+                done = self.peek("all", shutil.which("curl"), "--noproxy", "", "-si", f"http://{server}/{path}")
+                self.assertIn("A: b\n\nHTTP/1.1 200 OK\nConnection: close\nContent-Length: 2\n\nok", done.stdout)
 
     def test_programs_in_the_background(self):
         with serve(picks(NEW, OLD)) as new:
@@ -999,7 +1013,7 @@ class Fix(Case):
         # The text of a script is not a step, and an option of the command is not an option of Docker.
         self.write(
             "Dockerfile",
-            "FROM python:3.12-bookworm\nRUN <<END\nFROM python:3.12-bookworm\nfrom node:20\n\tEND\nEND\n"
+            "FROM python:3.12-bookworm\nRUN <<END\nFROM python:3.12-bookworm\n\tEND\nfrom node:20\nEND\n"
             "RUN echo --mount=type=bind,from=golang:1.25-bookworm\nRUN cat <<<word\nFROM python:3.12-bookworm AS last\n",
         )
         self.assertEqual(self.inside('images_in "$1"', "Dockerfile").count("\n"), 1)
@@ -1010,19 +1024,23 @@ class Fix(Case):
         # Docker reads a step word by word, and "<<" counts only at the start of a word. Docker sees the same three images here.
         self.write(
             "Dockerfile",
-            'FROM a\nRUN echo "write <<EOF" \\\' <<EOF\nFROM no\nEOF\nRUN echo $((1<<X)) a<<X <<<X\nFROM b\n'
+            'FROM a\nRUN echo "write <<EOF" \\\' << EOF\nFROM no\nEOF\nRUN echo $((1<<X)) a<<X <<<X <<- X \\\\\nFROM b\n'
             'RUN cat \\\n\n <<-"X"\nFROM no\n\tX\nCOPY <<A <<B /x/\nFROM no\nA\nRUN <<Z\nB\nONBUILD RUN <<X\nFROM no\nX\nFROM c\n',
         )
         self.assertEqual(self.inside('images_in "$1"', "Dockerfile"), "a a -\nb b -\nc c -\n")
         # The same with a change, and with the line ends of Windows.
         old = "FROM python:3.12-bookworm"
-        self.write("Dockerfile", f'{old}\r\nRUN <<"X"\r\n{old}\r\nX\r\nCOPY <<-X /x\r\n{old}\r\n\tX\r\n{old} AS b\r\n')
+        self.write("Dockerfile", f'{old}\r\nRUN cat \\\r\n\r\n<<"X"\r\n{old}\r\nX\r\nADD <<-X /x\r\n{old}\r\n\tX\r\n{old} AS b\r\n')
         seen = self.inside(steps)
         self.assertIn("\n+FROM python:3.12-trixie AS b\n", seen)
         self.assertEqual(seen.count("\n+"), 3)  # with the "+++" of the first lines
         # A script without its last word would hide the rest of the file.
         self.write("Dockerfile", "FROM python:3.12-trixie\nRUN <<END\nFROM node:20\n")
         self.assertIn("<<END", self.inside('images_in "$1"', "Dockerfile"))
+        # Here a step does not end where we expect it, and that could hide an image.
+        for text in "# syntax=a/b\n# Escape = `\nFROM a\nENV D=C:\\\nFROM b\n", "FROM a\r\nFROM b \\ \r\n# end\r\n\r\n":
+            self.write("Dockerfile", text)
+            self.assertIn("STOP: I cannot read Dockerfile.\n", self.inside(steps))
         # The same image can be written in two ways, and both lines must change.
         self.write("Dockerfile", "ARG V=3.12\nFROM python:3.12-bookworm\nFROM python:$V-bookworm\n")
         seen = self.inside(steps)
