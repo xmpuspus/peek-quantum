@@ -38,3 +38,28 @@ You need Docker and about 6 GB of space:
 ```sh
 sh survey/run.sh > survey/images.csv
 ```
+
+## 9 of 40 servers that developers use still have only an old lock
+
+On 24 December 2026, we also checked 40 servers. Developer tools and developers use them every day: for code, packages, images, system downloads, sign-in and AI.
+
+| Owner | Only an old lock |
+|---|---|
+| GitHub | `github.com`, `api.github.com`, `ghcr.io` |
+| Microsoft | `login.microsoftonline.com`, `dev.azure.com`, `mcr.microsoft.com` |
+| Red Hat | `quay.io` |
+| Ubuntu | `archive.ubuntu.com` |
+| Let's Encrypt | `acme-v02.api.letsencrypt.org` |
+
+The other 31 accept the new lock. [All answers are here](servers.txt).
+
+- We chose the 40 by hand, so this is not a share of the internet.
+- Two runs gave the same answers, and OpenSSL 4.1 agrees for each of the nine.
+- A large service has many computers. Yours can reach another one and get another answer.
+- An old lock does not mean that a server is unsafe today. It means that a recording can be opened later.
+
+You can do it again in less than a minute:
+
+```sh
+sh survey/servers.sh
+```

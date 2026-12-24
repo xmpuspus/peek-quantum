@@ -90,7 +90,21 @@ sh peek.sh run "$(brew --prefix)/opt/curl/bin/curl" https://example.com
 
 - Node.js 20 offers only old locks. Node.js 22, 24 and 26 offer the new one.
 - Go has the new lock [since version 1.24](https://go.dev/doc/go1.24#cryptotlspkgcryptotls).
-- `GODEBUG=tlsmlkem=0` turns it off in Go. Look for that setting if a new version gets BAD.
+
+**Look at your `go.mod` too.** Go keeps the old settings if the `go` line in that file says 1.23 or lower. So an app that you build with the newest Go can still offer only old locks:
+
+| `go.mod` says | An app from Go 1.26 |
+|---|---|
+| `go 1.22` or `go 1.23` | BAD |
+| `go 1.24` or `go 1.26` | GOOD |
+
+We ran each one three times on 24 December 2026. This command changes the line. Then build the app again:
+
+```sh
+go mod edit -go=1.24
+```
+
+`GODEBUG=tlsmlkem=0` also turns the new lock off. Look for that setting if a new version gets BAD.
 
 ## nginx needs OpenSSL 3.5
 
