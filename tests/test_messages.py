@@ -7,7 +7,7 @@ import subprocess
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from tests.helpers import NEW, OLD, PEEK, REFUSED, Case, extension, hello, message, record, reply
+from tests.helpers import AGAIN, NEW, OLD, PEEK, REFUSED, Case, extension, hello, key, message, record, reply
 
 AWKS = [a for a in ("awk", "gawk", "mawk", "original-awk", "goawk", "busybox awk") if shutil.which(a.split()[0])]
 
@@ -45,7 +45,9 @@ def reference(want, data):
                 p += size + int.from_bytes(m[p : p + size], "big")
         else:
             p += 3
-        found, tls13 = None, False
+            if m[4:6] != b"\x03\x03" or m[38] > 32 or m[p - 1] != 0:
+                return "other"
+        found, tls13, kinds = None, False, []
         if p > len(m):
             return "other"
         if p < len(m):
@@ -59,7 +61,22 @@ def reference(want, data):
                 return "other"
             if want == 1 and kind == 10:
                 found = [data[i : i + 2].hex() for i in range(2, len(data), 2)]
-            if want == 2 and kind == 51 and n >= 2:
+            if want == 2:
+                if kind in kinds:
+                    return "other"
+                kinds.append(kind)
+            if want == 2 and kind == 51:
+                sizes = {0x11EC: 1120, 0x11EB: 1153, 0x11ED: 1665, 0x200: 768, 0x201: 1088, 0x202: 1568}
+                group, its_key = int.from_bytes(data[:2], "big"), data[2:]
+                if m[6:38] == AGAIN:
+                    if n != 2:
+                        return "other"
+                elif (
+                    len(its_key) < 3
+                    or int.from_bytes(its_key[:2], "big") != sizes.get(group, len(its_key) - 2)
+                    or n != 4 + int.from_bytes(its_key[:2], "big")
+                ):
+                    return "other"
                 found = [data[:2].hex()]
             if kind == 43:
                 versions = [data] if want == 2 else [data[i : i + 2] for i in range(1, n, 2)]
@@ -124,7 +141,7 @@ class Locks(Reader):
         # These bytes mean "I pick the new lock", but only in one place. Here they are random data, a name, or after the end.
         bait = extension(51, struct.pack(">H", NEW))
         baits = [
-            reply(OLD, random=(bait * 6)[:32]),
+            reply(OLD, share=key(32), random=(bait * 6)[:32]),
             reply(OLD, before=extension(0xFF01, bait * 3)),
             reply(OLD) + bait,
             reply(OLD) + reply(NEW),
@@ -147,6 +164,42 @@ class Locks(Reader):
         self.assertEqual(self.read("locks_in size", record(hello()[5:] + b"secret")), ["other"])
         self.assertEqual(self.server(record(reply(NEW)[5:] + b"more of the server")), ["11ec"])
 
+    def test_an_answer_that_no_program_accepts(self):
+        # A dishonest or broken server must not get GOOD. A real program ends the connection at each of these.
+        good, versions, pick = reply(NEW, share=key(1120)), extension(43, b"\x03\x04"), struct.pack(">H", NEW)
+
+        def with_byte(place, value):
+            m = bytearray(good)
+            m[place] = value
+            return bytes(m)
+
+        self.assertEqual(self.server(good, reply(NEW), reply(OLD, share=key(32))), ["11ec", "11ec", "001d"])
+        bad = [
+            reply(NEW, share=key(1120), before=extension(51, struct.pack(">H", OLD) + key(32))),  # two picks
+            reply(NEW, share=key(1120), before=versions),  # two versions
+            reply(NEW, share=b"\x04\x60abcd"),  # the length of the key is wrong
+            reply(NEW, share=key(1)),  # too short for this lock
+            reply(NEW, random=b"R" * 32),  # no key, and it does not ask for one
+            reply(NEW, share=key(1120), random=AGAIN),  # a key, and it asks for one
+            with_byte(5 + 5, 4),  # another version in the old place
+            with_byte(5 + 4 + 2 + 32 + 1 + 32 + 2, 1),  # compression
+            record(
+                message(
+                    2,
+                    b"\x03\x03"
+                    + b"R" * 32
+                    + b"\x21"
+                    + b"S" * 33
+                    + b"\x13\x01\x00"
+                    + key(0)[:0]
+                    + struct.pack(">H", len(versions) + 6)
+                    + versions
+                    + extension(51, pick),
+                )
+            ),
+        ]
+        self.assertEqual(self.server(*bad), ["other"] * len(bad))
+
     def test_wrong_lengths_are_not_an_answer(self):
         good = bytearray(reply(NEW))
         longer = bytearray(good)
@@ -165,7 +218,11 @@ class Locks(Reader):
     def test_agrees_with_a_second_reader(self):
         dice = random.Random(11)
         for want, function, whole in (
-            (2, self.server, [reply(NEW), reply(OLD), reply(None), reply(NEW, share=b"\x00\x04abcd", size=30)]),
+            (
+                2,
+                self.server,
+                [reply(NEW), reply(OLD), reply(None), reply(NEW, share=key(1120), size=300), reply(OLD, share=key(32), size=30)],
+            ),
             (1, self.program, [hello(), hello((OLD, 0x17)), hello((NEW,), size=70)]),
         ):
             cases = []

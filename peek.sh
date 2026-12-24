@@ -46,12 +46,13 @@ hex() { od -An -v -tx1 "$@" | tr -d ' \n'; }
 lock_name() {
   case $1 in
     11ec) echo X25519MLKEM768;; 11eb) echo SecP256r1MLKEM768;; 11ed) echo SecP384r1MLKEM1024;;
+    6399) echo "X25519Kyber768Draft00, an old draft";;
     0200) echo MLKEM512;; 0201) echo MLKEM768;; 0202) echo MLKEM1024;;
     001d) echo X25519;; 001e) echo X448;; 0017) echo P-256;; 0018) echo P-384;; 0019) echo P-521;;
     010[0-4]) echo "finite-field Diffie-Hellman";; tls1.2) echo "that of TLS 1.2";; *) echo "number 0x$1";;
   esac
 }
-lock_age() { case $1 in 11e[bcd]|020[012]) echo new;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
+lock_age() { case $1 in 11e[bcd]|020[012]) echo new;; 6399) echo draft;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
 # A list with one new lock is new.
 list_age() {
   ages=" $(for lock in $1; do lock_age "$lock"; done | tr '\n' ' ')"
@@ -66,7 +67,8 @@ locks_in() { # 01|02|size FILE
   hex "$2" | awk -v want="$1" '
   function num(bytes,  v) { while (bytes-- > 0) { v = v * 256 + byte[substr(m, p, 2)]; p += 2 } return v + 0 }
   function finish(answer) { print answer; finished = 1; exit }
-  BEGIN { for (i = 0; i < 256; i++) byte[sprintf("%02x", i)] = i }
+  BEGIN { for (i = 0; i < 256; i++) byte[sprintf("%02x", i)] = i
+    long["11ec"] = 1120; long["11eb"] = 1153; long["11ed"] = 1665; long["0200"] = 768; long["0201"] = 1088; long["0202"] = 1568 }
   { got = $0 }
   END {
     if (finished) exit
@@ -85,16 +87,20 @@ locks_in() { # 01|02|size FILE
     if (want != "02" && length(m) > end) finish("other")                      # something came right after it. We do not pass that on
     if (want == "size") finish(size)
     if (substr(m, 1, 2) != want) finish("other")
+    # A server without a key in its answer says "send me one for this lock". Such an answer has these fixed bytes in place of random ones.
+    again = (substr(m, 13, 64) == "cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c")
     p = 9 + 2 * (2 + 32); n = num(1); p += 2 * n                             # version, random bytes, session
     if (want == "01") { n = num(2); p += 2 * n; n = num(1); p += 2 * n }     # the ciphers that a program offers
-    else p += 2 * (2 + 1)                                                    # the cipher that a server picked
+    else { if (n > 32 || substr(m, 9, 4) != "0303" || substr(m, p + 4, 2) != "00") finish("other"); p += 2 * (2 + 1) }   # the cipher that a server picked
     if (p > end + 1) finish("other")
     if (p < end) { n = num(2); if (p + 2 * n != end + 1) finish("other") }
     while (p < end) {
       type = substr(m, p, 4); p += 4; n = 2 * num(2)
       if (p + n > end + 1) finish("other")
       if (want == "01" && type == "000a") { list = ""; for (i = p + 4; i < p + n; i += 4) list = list substr(m, i, 4) " " }
-      if (want == "02" && type == "0033" && n >= 4) list = substr(m, p, 4)
+      if (want == "02" && seen[type]++) finish("other")
+      if (want == "02" && type == "0033") { list = substr(m, p, 4); start = p; p += 4; size = num(2); p = start
+        if (again ? n != 4 : n != 8 + 2 * size || !size || (list in long && size != long[list])) finish("other") }
       if (want == "01" && type == "002b") for (i = p + 2; i + 3 < p + n; i += 4) if (substr(m, i, 4) == "0304") tls13 = 1
       if (want == "02" && type == "002b" && n == 4 && substr(m, p, 4) == "0304") tls13 = 1
       p += n
@@ -235,17 +241,18 @@ split() { over=''; case $answer in *' '*) over=" over ${answer#* }" answer=${ans
 
 # Write our own first message. It offers only new locks, or the common ones of both kinds.
 size() { printf "%0$1x" $((${#2} / 2)); }
-greeting() { # HOST new|both
+greeting() { # HOST full|new|both. "full" also has a key for the new lock, as most programs send it. Only its size is real
   case $1 in
     *:*) n='';;
     *[!0-9.]*) n=$(printf %s "$1" | hex); n=00$(size 4 "$n")$n; n=$(size 4 "$n")$n; n=0000$(size 4 "$n")$n;;
     *) n='';;   # a plain address such as 10.0.0.1 has no name to send
   esac
-  if [ "$2" = new ]; then ciphers=130113021303 list=11ec11eb11ed020102000202 versions=0304
+  share=003300020000; [ "$2" != full ] || share=003304c604c411ec04c0$(printf %02304d 0)$(hex -N64 /dev/urandom)
+  if [ "$2" != both ]; then ciphers=130113021303 list=11ec11eb11ed020102000202 versions=0304
   else ciphers=130113021303c02bc02fc02cc030cca9cca8009c002f list=11ec001d001700180019001e versions=03040303; fi
   list=$(size 4 "$list")$list versions=$(size 2 "$versions")$versions
   n=${n}000a$(size 4 "$list")${list}000b00020100000d0012001004030804040105030805050108060601
-  n=${n}002b$(size 4 "$versions")${versions}003300020000ff01000100
+  n=${n}002b$(size 4 "$versions")${versions}${share}ff01000100
   n=0303$(hex -N32 /dev/urandom)20$(hex -N32 /dev/urandom)$(size 4 "$ciphers")${ciphers}0100$(size 4 "$n")$n
   n=01$(size 6 "$n")$n
   n=160301$(size 4 "$n")$n
@@ -253,7 +260,7 @@ greeting() { # HOST new|both
   printf "$(awk -v h="$n" 'BEGIN { for (i = 0; i < 256; i++) o[sprintf("%02x", i)] = sprintf("\\%03o", i)
     for (i = 1; i < length(h); i += 2) printf "%s", o[substr(h, i, 2)] }')"
 }
-answer_to() { # HOST PORT new|both. The result is in "answer" and "over"
+answer_to() { # HOST PORT full|new|both. The result is in "answer" and "over"
   answer=$(greeting "$1" "$3" | ask "$1" "$2"); split
   case $3:$answer in both:11e[bd]|both:020*) answer=other;; esac   # we did not offer these
 }
@@ -320,12 +327,21 @@ address() { # ADDRESS DEFAULT_PORT
 check_server() {
   case $1 in [Hh][Tt][Tt][Pp]://*) cannot "that is a plain HTTP address, and plain HTTP does not have a lock." "To check HTTPS, leave out http://";; esac
   address "$1" 443
-  answer_to "$host" "$port" new
-  [ "$answer" != unreachable ] || cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"
+  # If the long message fails, try a short one. If only that one works, try the long one again, because a server can fail once.
+  for kind in full new full; do
+    answer_to "$host" "$port" $kind
+    [ "$answer" != unreachable ] || cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"
+    case $kind:$(lock_age "$answer") in
+      full:new) good "$host accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
+      new:new) ;;
+      new:*) break;;
+    esac
+  done
+  [ "$kind" = new ] || cannot "$host has the new lock, but it does not answer a long first message." \
+    "Most programs send a long one, so they can fail here." "A device in front of the server may drop it."
   # A refusal can have other reasons. Offer old locks too before we blame the new one.
-  [ "$(lock_age "$answer")" = new ] || answer_to "$host" "$port" both
+  answer_to "$host" "$port" both
   case $(lock_age "$answer") in
-    new) good "$host accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
     old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Only its owner can change that." "If it is yours: $fixes";;
   esac
   cannot "$host did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
@@ -481,6 +497,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
   case $(lock_age "$answer") in
     new) good "$label and $host use the new lock, $(lock_name "$answer").";;
+    draft) cannot "$label and $host use $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
     old) what="$label and $host use an old lock$over, $(lock_name "$answer").";;
     *)
       case $answer in
@@ -642,9 +659,15 @@ relay='
   # On Linux, each of them has the address of this proxy in its settings (environ).
   # On a Mac, a program without its parent still has the group of this script. "others" had that group before we started.
   # When the command is over, also look at the settings there, two times. That is slow, and macOS hides the ones of its own programs.
-  # For each program: its number, its parent, its group, its user and its name.
-  sub all { -r "/proc/self/stat" ? map { text("$_/stat") =~ /^(\d+) \((.*)\) \S (\d+) (\d+)/s ? [$1, $3, $4, (stat $_)[4], $2] : () } glob "/proc/[0-9]*"
-    : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=,uid=,ucomm=` }
+  # For each program: its number, its parent, its group, its user, its state and its name.
+  sub all { -r "/proc/self/stat" ? map { text("$_/stat") =~ /^(\d+) \((.*)\) (\S) (\d+) (\d+)/s ? [$1, $4, $5, (stat $_)[4], $3, $2] : () } glob "/proc/[0-9]*"
+    : map { [split] } split /\n/, `ps -axo pid=,ppid=,pgid=,uid=,state=,ucomm=` }
+  # Does the system hide the connections of this program from us? It does that if the program runs as another user, for example with
+  # sudo. In a container, even root cannot see them. The programs with these names do not connect to a server.
+  sub hidden { my ($pid, $uid, $state, $name) = @_; return 0 if $state =~ /^Z/ || $name =~ /^(ps|top|crontab|ssh-agent|gpg-agent)$/;
+    return $> && $uid != $> if !-r "/proc/self/stat";
+    opendir my $list, "/proc/$pid/fd" or return $! == 13; my ($one) = grep /\d/, readdir $list;
+    defined $one && !defined readlink("/proc/$pid/fd/$one") && $! == 13 }
   my $looks = 0; my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
   sub grow {
     my @all = all(); my %here = map { $_->[0] => $_->[2] } @all; my $command = text("$dir/command"); $family{$command} = 1 if $command;
@@ -655,8 +678,7 @@ relay='
       for (`ps -axwwE -o pid=,command=`) { $family{$1} = 1 if /^ *(\d+) .*=http:\/\/127\.0\.0\.1:$port(?: |$)/ && $here{$1} } }
     delete @family{grep !$here{$_}, keys %family};
     for (my $old = -1; $old != keys %family;) { $old = keys %family; for (@all) { $family{$_->[0]} = 1 if $family{$_->[1]} && $_->[2] != getpgrp } }
-    # With sudo, a program runs as another user, and the system hides its connections from us. The ps of a Mac does that too, but it is harmless.
-    for (@all) { note("blind", "") if $> && $family{$_->[0]} && defined $_->[3] && $_->[3] != $> && $_->[4] ne "ps" } }
+    for (@all) { note("blind", "") if $family{$_->[0]} && hidden(@$_[0, 3, 4, 5]) } }
   # List open connections of this computer: the program, its number, its own port, and the address of the other side.
   sub lines {
     my @found;
@@ -709,7 +731,7 @@ relay='
     while (sysread $from, my $bytes, 65536) {
       if (!$tunnel && !$back) { $body -= length $bytes;
         if ($body < 0 && substr($bytes, $body) =~ /^\r?\n$/) { substr($bytes, $body) = ""; $body = 0 }   # old programs send one more line break
-        if ($body < 0 || $bytes =~ m{^[A-Z]+ http://}) { kill KILL => getppid; exit } }
+        if ($body < 0 || $body > 1e17 && $bytes =~ m{^[A-Z]+ http://}) { kill KILL => getppid; exit } }
       # Keep only the first messages of TLS, and never plain text.
       if ($tunnel && $kept < 70000 && ($back || !-e "$dir/$id.answer")) {
         $bytes =~ /^\x16/ || $kept || $back or note("$id.$name", "?"), $kept = 70000;
@@ -786,7 +808,7 @@ check_all() { # COMMAND...
   # On a computer that is too busy, we look too late or not at all. Do not use an old count then.
   [ "$turn" -ge $((first + 2)) ] && [ "$slow" -lt 6 ] || cannot "this computer is too busy, so I may not have seen everything." "Try it again later."
   [ "$running" = 0 ] || cannot "$name ended, but a program that it started still runs, so I may not have seen everything."
-  [ ! -e "$d/blind" ] || cannot "$name started a program as another user, for example with sudo." "I cannot see the connections of that program."
+  [ ! -e "$d/blind" ] || cannot "$name started a program that hides its connections from me." "A program does that if it runs as another user, for example with sudo."
   [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
   good "every connection that I saw uses the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
 }

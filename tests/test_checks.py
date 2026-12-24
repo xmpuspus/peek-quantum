@@ -6,6 +6,7 @@ import re
 import shutil
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -132,13 +133,30 @@ class Server(Case):
         with serve(answer) as host:
             self.check("GOOD", self.peek("server", host))
 
+    def test_a_device_that_drops_a_long_first_message(self):
+        # Most programs send about 1,700 bytes, and some network devices drop that. Then a short message alone must not give GOOD.
+        def device(line):
+            raw, _ = read_hello(line)
+            if len(raw) > 1200:
+                line.recv(1)
+            else:
+                line.sendall(reply(NEW))
+
+        with serve(device) as host:
+            self.check("STOP", self.peek("server", host, wait=1), "has the new lock, but it does not answer a long first message.")
+
+    def test_the_draft_of_the_new_lock(self):
+        with serve(lambda line: (read_hello(line), line.sendall(reply(0x6399)), line.recv(1))) as host:
+            done = self.peek("run", *self.client(hello((0x6399, OLD))), host, self.dir / "first")
+            self.check("STOP", done, "use X25519Kyber768Draft00, an old draft of the new lock.", "so update")
+
     def test_second_pick_that_we_did_not_offer(self):
         tries = []
 
         def answer(line):
             read_hello(line)
             tries.append(1)
-            line.sendall(REFUSED if len(tries) == 1 else reply(0x11EB))
+            line.sendall(REFUSED if len(tries) < 3 else reply(0x11EB))
 
         with serve(answer) as host:
             self.check("STOP", self.peek("server", host))
@@ -230,8 +248,14 @@ class Server(Case):
         seen = []
         with serve(picks(OLD, log=seen)) as host:
             self.check("BAD", self.peek("server", host))
-        self.assertEqual([groups_in(m[5:]) for m in seen], [[NEW, 0x11EB, 0x11ED, 0x201, 0x200, 0x202], [NEW, OLD, 0x17, 0x18, 0x19, 0x1E]])
-        self.assertNotEqual(seen[0][11:43], seen[1][11:43], "the random bytes must change")
+        new = [NEW, 0x11EB, 0x11ED, 0x201, 0x200, 0x202]
+        self.assertEqual([groups_in(m[5:]) for m in seen], [new, new, [NEW, OLD, 0x17, 0x18, 0x19, 0x1E]])
+        self.assertEqual(len({m[11:43] for m in seen}), 3, "the random bytes must change")
+        # The first one is as long as the message of a real program, because it has a key for the new lock.
+        long, short = seen[:2]
+        self.assertEqual(len(long) - len(short), 2 + 2 + 1216)
+        place = long.index(struct.pack(">HHHHH", 51, 2 + 4 + 1216, 4 + 1216, NEW, 1216) + bytes(1152))
+        self.assertEqual(len(set(long[place + 10 + 1152 : place + 10 + 1216])) > 9, True, "the last 64 bytes are random")
         for m in seen:
             self.assertEqual(int.from_bytes(m[3:5], "big"), len(m) - 5)
             self.assertEqual(int.from_bytes(m[6:9], "big"), len(m) - 9)
@@ -546,9 +570,11 @@ if kind == "two":
         print("second", b"")
 else:
     size = "Transfer-Encoding: chunked" if kind == "chunked" else "Content-Length: 19"
+    text = b"GET http://b/, then " if kind == "looks like a request" else b"card=1234, then "
+    size = size.replace("19", str(len(text) + 3))
     line.sendall(f"POST http://{a}/pay HTTP/1.1\\r\\nHost: {a}\\r\\n{size}\\r\\n\\r\\n".encode())
     time.sleep(0.2)
-    line.sendall(b"card=1234, then ")
+    line.sendall(text)
     time.sleep(0.2)
     line.sendall(b"end")
     if kind == "line break":   # some old programs send one more
@@ -564,11 +590,11 @@ else:
             time.sleep(0.5)
             self.assertIn(b"GET /one HTTP/1.1", seen["a"])
             self.assertNotIn(b"my-password", seen["a"], "A must not get the request for B")
-            for kind in "length", "chunked", "line break":
+            for kind in "length", "chunked", "line break", "looks like a request":
                 seen["a"] = b""
                 look = f'{sys.executable} {script} {a} {b} "{kind}"; grep -rl card= "$TMPDIR" || echo "not on the disk"'
                 self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
-                self.assertTrue(seen["a"].endswith(b"card=1234, then end"), seen["a"])
+                self.assertTrue(seen["a"].endswith(b", then end"), seen["a"])
 
     def test_programs_in_the_background(self):
         with serve(picks(NEW, OLD)) as new:
@@ -601,18 +627,20 @@ else:
 
     def test_a_step_as_another_user(self):
         # We cannot see the connections of such a program, so the answer must not be GOOD.
-        if sys.platform == "darwin":
-            step = "/usr/bin/top -l 3 -n 0 >/dev/null"  # a Mac starts this one as root
-        elif (
-            os.getuid() and shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode
-        ):
+        if os.getuid() and shutil.which("sudo") and not subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode:
             step = "sudo -n sleep 1"
+        elif sys.platform == "darwin":
+            step = "/usr/bin/login -qpf $(id -un) /bin/sleep 1 >/dev/null 2>&1"  # a Mac starts this one as root
+        elif not os.getuid() and shutil.which("setpriv"):
+            step = "setpriv --reuid 65534 --clear-groups sleep 1"  # we are root in a container
         else:
             self.skipTest("this needs a normal user who can use sudo without a password")
         with serve(picks(NEW, OLD)) as new:
             client = " ".join(map(str, self.client()))
             done = self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; {step}")
-            self.check("STOP", done, "X25519MLKEM768\n", "sh started a program as another user, for example with sudo.")
+            self.check("STOP", done, "X25519MLKEM768\n", "sh started a program that hides its connections from me.")
+            # These belong to root on a Mac, but they do not connect to a server.
+            self.check("GOOD", self.peek("all", "sh", "-c", f"{client} {new} {self.dir}/first; ps -A >/dev/null; sleep 0.2"))
 
     def test_without_input(self):
         # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.
