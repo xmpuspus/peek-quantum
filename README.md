@@ -141,7 +141,7 @@ The first message of a connection is not encrypted yet. It lists the locks that 
 
 So you see what your own program and that server picked a moment ago. The script does not contain any encryption code. [Read how it works, byte by byte](docs/how-it-works.md).
 
-With `all`, the same proxy lets everything through, and your command does its real work. The proxy cannot open the traffic. It keeps only the first messages, and it deletes them at the end.
+With `all`, the same proxy lets everything through, and your command does its real work. The proxy cannot open the traffic. It keeps only the first part of each connection, and it deletes that at the end.
 
 **Some programs ignore proxy settings.** With `run`, they connect to the real server, as if you had started them yourself. So try a harmless command first. For such a program, write `PEEK` in place of the server's address, and it connects to the script:
 

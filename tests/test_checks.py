@@ -61,6 +61,8 @@ class Server(Case):
             self.check("GOOD", self.peek(new, new), "all 2 servers use the new lock.")
             self.check("GOOD", self.peek("server", *[new] * 19), "all 19 servers")
             self.check("STOP", self.peek(new, "nothing.invalid"), "I could not check 1 of 2 servers.")
+        # On a full disk the list gets lost. "All 0 servers" is not a GOOD.
+        self.assertIn("STOP: I cannot write to /dev/null", self.inside("tmp=/dev/null; check_servers a.com b.com"))
 
     def test_a_list_of_checks(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
@@ -690,14 +692,20 @@ else:
 
     def test_an_answer_in_two_parts(self):
         def early(line):
-            parts = [b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]
-            for part in parts if b"/apart" in line.recv(999) else [b"".join(parts)]:
+            head = line.recv(999)
+            # The password for a proxy is not for the server.
+            end = b"secret" if b"Proxy-" in head else b"ok"
+            parts = [b"HTTP/1.1 100 Continue\r\nA: b\r\n\r\n", b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(end), end)]
+            for part in parts if b"/apart" in head else [b"".join(parts)]:
                 line.sendall(part)
                 time.sleep(0.3)
 
         with serve(early) as server:
             for path in "together", "apart":
-                done = self.peek("all", shutil.which("curl"), "--noproxy", "", "-si", f"http://{server}/{path}")
+                done = self.peek(
+                    "all", shutil.which("curl"), "--noproxy", "", "--proxy-user", "me:secret", "-si", f"http://{server}/{path}"
+                )
+                self.assertNotIn("secret", done.stdout)
                 self.assertIn("A: b\n\nHTTP/1.1 200 OK\nConnection: close\nContent-Length: 2\n\nok", done.stdout)
 
     def test_programs_in_the_background(self):
@@ -863,10 +871,6 @@ else:
 class Fix(Case):
     """The names in a Dockerfile. The images themselves need Docker."""
 
-    def inside(self, steps, *words):
-        script = PEEK.read_text().removesuffix('main "$@"\n') + "export LC_ALL=C; "
-        return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
-
     def test_images_in_a_dockerfile(self):
         self.write(
             "Dockerfile",
@@ -938,6 +942,13 @@ class Fix(Case):
             seen = self.inside(steps)
             lines = ("+FROM python:3.12-trixie\n", "+FROM --platform=linux/arm64 python:3.12-trixie\n", "+COPY --from=python:3.12-trixie")
             self.assertEqual(tuple(line in seen for line in lines), changed, seen)
+        # If the platform is in an ARG line, we do not know which image Docker takes. The two names of Docker itself are fine.
+        self.write(
+            "Dockerfile", "ARG P=linux/arm64\nFROM --platform=$P a\nFROM --platform=$BUILDPLATFORM b\nFROM --platform=${TARGETPLATFORM} c\n"
+        )
+        seen = self.inside("old_tools_in() { :; }; tmp=$PWD/tmp; check_fix Dockerfile")
+        self.assertIn("  STOP  a: its platform is in an ARG line", seen)
+        self.assertIn("  GOOD  b\n  GOOD  c\n\nSTOP: ", seen)
         # Docker must hear about the platform each time.
         docker = f'case $1 in image) exit 1;; pull|run) echo "$*" >>{self.dir}/words; echo curl;; esac'
         self.write("Dockerfile", f"FROM --platform=linux/arm64 {name}\n")

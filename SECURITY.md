@@ -36,7 +36,8 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - If the command uses the proxy settings, the script stops it at its first message. It also stops the programs that the command started, but not a program that starts its own session.
 - It listens on `127.0.0.1` only, for one connection, for a few seconds. Another program on the same computer could connect first and spoil the answer.
 - `all` lets your command do its real work. A small proxy on `127.0.0.1` passes everything through until the command ends. It cannot open the traffic, because it does not have a key.
-- For each connection, `all` keeps the address, the name of the program and the first messages of TLS. It never keeps plain text, and it deletes everything at the end.
+- For each connection, `all` keeps the address, the name of the program and the first encrypted part, at most 140 KB. It never keeps plain text, and it deletes everything at the end.
+- `all` does not show connections that stay on your own computer. A stranger on the network cannot record them.
 - If your command offers only old locks to a server, `all` sends that server a first message of its own. It does this after the command ends.
 - For plain HTTP, `all` passes on one request for each connection. It adds "Connection: close", so that your program opens a new one.
 - Do not start a service with `all`. It keeps the address of the proxy, so it cannot connect after the command ends.

@@ -362,7 +362,8 @@ check_server() {
 check_servers() { # HOST...
   [ $# -gt 1 ] || check_server "$1"
   for one; do case $one in ''|*[!!-~]*) cannot "\"$one\" is not a server address";; esac; done
-  printf 'server %s\n' "$@" >"$tmp/list"; check_many "$tmp/list" servers
+  printf 'server %s\n' "$@" >"$tmp/list"; [ "$(grep -c . "$tmp/list" 2>/dev/null)" = $# ] || cannot "I cannot write to $tmp. Is the disk full?"
+  check_many "$tmp/list" servers
 }
 
 # Check each line of a file, and print one line for each. A line is "server HOST", "image NAME" or "ssh HOST".
@@ -755,7 +756,7 @@ relay='
     my $out = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => 10);
     if (!$out) { note("$id.down", ""); syswrite $in, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"; exit }
     if ($tunnel) { syswrite $in, "HTTP/1.1 200 OK\r\n\r\n" }
-    else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Proxy-)?Connection:[^\r]*}{}gi;
+    else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Connection|Proxy-[\w-]+):[^\r]*}{}gi;
       $head =~ s{\r\n}{\r\nConnection: close\r\n}; syswrite $out, $head }
     # In plain HTTP, pass on only the body that belongs to this request. The next request can be for another server.
     my $body = $head =~ /\r\nContent-Length:[ \t]*(\d+)/i ? $1 : 0;
@@ -900,6 +901,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
 images_in() { # DOCKERFILE
   awk "$scripts"'
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
+    if (platform ~ /[$]/ && platform !~ /^[$][{]?(BUILD|TARGET)PLATFORM[}]?$/) platform = "unknown"
     if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
     if (!seen[name " " written " " platform]++) print name, written, platform }
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
@@ -959,7 +961,9 @@ check_fix() { # DOCKERFILE|IMAGE
   [ ! -f "$1" ] || cp "$1" "$tmp/new" || cannot "I cannot write to $tmp. Is the disk full?"
   olds=0 fixed=0 better=0 unknown=0
   while read -r now text platform <&4; do
-    [ "$platform" != - ] || platform=
+    case $platform in -) platform=;;
+      unknown) unknown=$((unknown + 1)); printf '  '; word STOP; printf '  %s: its platform is in an ARG line, so I do not know which one to check.\n' "$now"; continue;;
+    esac
     after=$(old_tools_in "$now"); shown=$now${platform:+" for $platform"}; printf '  '
     case $after in
       '') word GOOD; printf '  %s\n' "$shown"; continue;;

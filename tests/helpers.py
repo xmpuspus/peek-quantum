@@ -184,6 +184,11 @@ class Case(unittest.TestCase):
         path.write_bytes(data if isinstance(data, bytes) else data.encode())
         return str(path)
 
+    def inside(self, steps, *words):
+        """Run steps with the functions of the script, and not the whole script."""
+        script = PEEK.read_text().removesuffix('main "$@"\n') + "export LC_ALL=C; "
+        return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
+
     def peek(self, *args, shell="sh", path=None, wait=2, stdin=None, script=PEEK, **env):
         clean = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and k != "JAVA_TOOL_OPTIONS"}
         clean |= {"TMPDIR": str(self.dir / "tmp"), "PEEK_WAIT": str(wait), **env}
