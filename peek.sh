@@ -1,28 +1,34 @@
 #!/bin/sh
-# peek-quantum: can somebody record this connection now, and open it later with a quantum computer?
+# peek-quantum: can somebody record this connection now,
+# and open it later with a quantum computer?
 #
-#   sh peek.sh                           check the tools on this computer. This part works offline
-#   sh peek.sh run COMMAND...            check a command and the server that it talks to
-#   sh peek.sh image IMAGE [COMMAND...]  check a container image
-#   sh peek.sh server HOST[:PORT]        check a server
-#   sh peek.sh ssh HOST                  check your SSH settings with a server
+#   sh peek.sh                   the tools on this computer
+#   sh peek.sh server HOST...    one or more servers
+#   sh peek.sh run COMMAND...    a command and its server
+#   sh peek.sh image IMAGE [COMMAND...]
+#                                a container image
+#   sh peek.sh ssh HOST          your SSH settings
 #
-# It says GOOD (exit 0), BAD (exit 1), or STOP when it could not tell (exit 2).
-# To wait longer than 10 seconds for a slow program, set PEEK_WAIT=60.
-# It needs sh, awk, od, and Perl or nc. Version 0.1.0, MIT License, https://github.com/xmpuspus/peek-quantum
+# It says GOOD (exit 0), BAD (exit 1), or STOP when it could
+# not tell (exit 2). To give a slow program more time than
+# 10 seconds, set PEEK_WAIT=60.
+# It needs sh, awk, od, and Perl or nc.
+# Version 0.2.0, MIT License
+# https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
 # The first answer is readable too, and it shows which lock the server picks. We read those two and hang up.
 
 [ -z "${ZSH_VERSION:-}" ] || emulate sh   # zsh has its own rules, so ask it to act like sh
 
-fixes=https://github.com/xmpuspus/peek-quantum/blob/main/docs/fixes.md
+fixes=https://github.com/xmpuspus/peek-quantum#fixes
 tools="ssh git curl wget openssl python3 node java ruby php go cargo gh docker kubectl aws"
-later="Somebody can record it now, and a quantum computer can open it later."
+later="Somebody can record it now, and a quantum computer
+can open it later."
 
 paint() { if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;%sm%s\033[0m' "$1" "$2"; else printf %s "$2"; fi; }
-word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 33 STOP;; esac; }
-tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '  %s\n' "$line"; done; } | tr -cd '\012\040-\176'; }   # without control codes
+word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 35 STOP;; esac; }
+tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '%s\n' "$line" | sed 's/^/  /'; done; } | tr -cd '\012\040-\176'; }   # without control codes
 first_line() { awk 'NR == 1 { print substr($0, 1, 200) }'; }
 good() { tell GOOD "$@"; exit 0; }
 bad() { tell BAD "$@"; exit 1; }
@@ -315,14 +321,51 @@ check_server() {
   # A refusal can have other reasons. Offer old locks too before we blame the new one.
   [ "$(lock_age "$answer")" = new ] || answer_to "$host" "$port" both
   case $(lock_age "$answer") in
-    new) good "$host accepts the new lock, $(lock_name "$answer").";;
+    new) good "$host accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
     old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Fixes: $fixes";;
   esac
   cannot "$host did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
 }
 
+check_servers() { # HOST...
+  [ $# -gt 1 ] || check_server "$1"
+  printf 'server %s\n' "$@" >"$tmp/list"; check_many "$tmp/list" servers
+}
+
+# Check many things at the same time, and print one line for each. Every line of the file is a check, for example: server a.com
+check_many() { # FILE WHAT
+  n=0
+  while read -r kind name; do
+    n=$((n + 1)); (one_check "$kind" "$name") </dev/null >"$tmp/$n.answer" 2>/dev/null &
+    [ $((n % 8)) -gt 0 ] || wait
+  done <"$1"
+  wait
+  all=$n n=0 old=0 unknown=0
+  while [ $n -lt $all ]; do
+    n=$((n + 1)); line=$(grep '^\(GOOD\|BAD\|STOP\): ' "$tmp/$n.answer" | tail -n 1); answer=${line%%:*}
+    case $answer in BAD) old=$((old + 1));; GOOD) ;; *) unknown=$((unknown + 1)) answer=STOP;; esac
+    printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "${line#*: }"
+  done
+  echo
+  if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown more."; fi
+  what=$1; shift
+  [ $old = 0 ] || bad "$old of $all $what use an old lock." "$@" "$later" "Fixes: $fixes"
+  [ $unknown = 0 ] || cannot "I could not check $unknown of $all $what."
+  good "all $all $what use the new lock."
+}
+one_check() { # CHECK NAME
+  case $1 in server) check_server "$2";; ssh) check_ssh "$2";; image) check_image "$2";; *) cannot "\"$1 $2\" is not a check that I know.";; esac
+}
+
 check_ssh() { # HOST, or options of ssh and HOST
-  settings=$(ssh -G "$@" 2>/dev/null) || cannot "ssh does not understand: ssh $*"
+  # An address of git, such as git@github.com:you/project.git, has a path at the end. ssh does not want it.
+  n=$#
+  while [ "$n" -gt 0 ]; do
+    word=$1; shift; n=$((n - 1))
+    case $word in -*|*://*|*[=[]*) ;; *@*:*) word=${word%%:*};; esac
+    set -- "$@" "$word"
+  done
+  settings=$(ssh -G "$@" 2>"$tmp/why") || cannot "ssh does not understand: ssh $*" "$(first_line <"$tmp/why")"
   setting() { printf '%s\n' "$settings" | awk -v name="$1" '$1 == name && !seen { sub(/^[^ ]* /, ""); print; seen = 1 }'; }
   host=$(setting hostname) port=$(setting port) family=$(setting addressfamily)
   case $has_perl:$family in :inet*) cannot "your SSH settings use only one kind of address, and I need Perl to follow that.";; esac
@@ -336,8 +379,15 @@ check_ssh() { # HOST, or options of ssh and HOST
     *mlkem*|*sntrup*) good "ssh and $host use a new lock, $picked.";;
     '') cannot "ssh and $host have no lock in common.";;
   esac
-  case $theirs in *mlkem*|*sntrup*) who="$host has a new lock, so the fix is on your side.";; *) who="$host has only old locks.";; esac
-  bad "ssh and $host use an old lock, $picked." "$who" "$later" "Fixes: $fixes"
+  case $theirs in *mlkem*|*sntrup*) ;; *) bad "ssh and $host use an old lock, $picked." "$host has only old locks." "$later" "Fixes: $fixes";; esac
+  # Find a line that this ssh understands and that gives a new lock. An ssh that does not know a name in it stops working.
+  for line in ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com ^sntrup761x25519-sha512@openssh.com; do
+    settings=$(ssh -o "KexAlgorithms=$line" -G "$@" 2>/dev/null) || continue
+    case $(first_match "$(setting kexalgorithms)" "$theirs") in *mlkem*|*sntrup*) ;; *) continue;; esac
+    bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$later" \
+      "Fix: put this line at the top of ~/.ssh/config. I tried it here." "  KexAlgorithms $line"
+  done
+  bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$later" "Fixes: $fixes"
 }
 # SSH uses the first entry of your list that the server has too.
 first_match() { printf '%s\n%s\n' "$2" "$1" | awk 'NR == 1 { n = split($0, a, ","); for (i = 1; i <= n; i++) has[a[i]] = 1 }
@@ -356,7 +406,11 @@ put_address() { printf '%s.' "$1" | awk -v address="$here:$port" '{
 # Run "COMMAND..." after "PREFIX...", catch its first message, show that to the real server, and read the answer.
 check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   label=$1 here=$2; shift 2
-  mode=proxy; for word; do ! has_mark "$word" || mode=direct; done
+  mode=proxy ssh_to=
+  for word; do
+    ! has_mark "$word" || mode=direct
+    case $word in ssh://*) ssh_to=${word#ssh://}; ssh_to=${ssh_to%%/*};; *[!A-Za-z0-9._@-]*@*:*) ;; *@*:*) ssh_to=${word%%:*};; esac
+  done
   listen $mode
   n=$#
   while [ "$n" -gt 0 ]; do   # write our address in place of the word PEEK
@@ -437,6 +491,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
 nothing() {
   code=$(cat "$d/program.end" 2>/dev/null)
   [ -z "$caught" ] || code=0   # we stopped it
+  [ -z "$ssh_to" ] || cannot "$1 uses SSH here, and that has its own check:" "sh peek.sh ssh $ssh_to"
   case $code in
     ''|0) ;;
     125|126|127) cannot "I cannot run this command." "$(first_line <"$d/log")";;
@@ -548,7 +603,8 @@ check_image() {
   found=" $(printf %s "$found" | tr '\n' ' ') " list=
   for tool in $tools; do case $found in *" $tool "*) list="$list $tool";; esac; done
   [ -n "$list" ] || cannot "$image has none of the tools that I know." "Give me a command that connects: sh peek.sh image $image COMMAND..."
-  echo "The tools in $image:"; echo
+  echo "The tools in $image:"
+  echo "(not your app. For that, add its command at the end)"; echo
   check_tools "in $image" "$here" "$list" $box run --rm --init --network $net @settings@ --entrypoint '' "$image"
 }
 
@@ -587,9 +643,12 @@ main() {
       esac
       check_command "$name" 127.0.0.1 "$@";;
     image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
-    server) [ $# -eq 2 ] || cannot "give me one server, for example: sh peek.sh server example.com"; check_server "$2";;
+    server) shift; [ $# -gt 0 ] || cannot "give me a server, for example: sh peek.sh server example.com"; check_servers "$@";;
     ssh) shift; [ $# -gt 0 ] || cannot "give me a host, for example: sh peek.sh ssh github.com"; check_ssh "$@";;
-    *) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" 2>/dev/null; case $1 in help|-h|--help) exit 0;; esac; exit 2;;
+    help|-h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" 2>/dev/null; exit 0;;
+    -*) cannot "I do not know \"$1\"." "For help: sh peek.sh help";;
+    *.*|*:*|localhost) check_servers "$@";;   # a word with a dot is a server
+    *) cannot "I do not know \"$1\"." "For help: sh peek.sh help";;
   esac
 }
 main "$@"

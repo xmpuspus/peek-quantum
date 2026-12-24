@@ -43,7 +43,19 @@ class Server(Case):
     def test_old_lock(self):
         for group, name in ((OLD, "X25519"), (0x17, "P-256"), (0x18, "P-384")):
             with serve(picks(group)) as host:
-                self.check("BAD", self.peek("server", host), f"accepts only an old lock, {name}.", "docs/fixes.md")
+                self.check("BAD", self.peek("server", host), f"accepts only an old lock, {name}.", "peek-quantum#fixes")
+
+    def test_many_servers(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            # The word "server" can go, because a server has a dot or a port in its name.
+            self.check("GOOD", self.peek(new), "accepts the new lock, X25519MLKEM768.", "does not say that 127.0.0.1 is safe")
+            done = self.peek("server", new, old, "-x", new, wait=3)
+            rows = [line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "127.0.0.1" in line]
+            self.assertEqual(rows, ["GOOD", "BAD", "GOOD"], "in the order of the words")
+            self.check("BAD", done, "1 of 4 servers use an old lock.", "I could not check 1 more.", '  STOP  "-x" is not a server address')
+            self.check("GOOD", self.peek(new, new), "all 2 servers use the new lock.")
+            self.check("GOOD", self.peek("server", *[new] * 19), "all 19 servers")
+            self.check("STOP", self.peek(new, "nothing.invalid"), "I could not check 1 of 2 servers.")
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
@@ -362,6 +374,13 @@ class Program(Case):
         done = self.peek("run", sys.executable, "-c", "import sys; print('hello'); sys.exit('boom: no DB_URL')")
         self.check("STOP", done, "ended with code 1 before it connected.", "  boom: no DB_URL")
 
+    def test_a_command_that_uses_ssh(self):
+        for word in "git@a.com:you/project.git", "ssh://git@a.com/you/project.git":
+            for command in "exit 128", "exit 0":
+                self.check("STOP", self.peek("run", "sh", "-c", command, "sh", word), "uses SSH here", "  sh peek.sh ssh git@a.com\n")
+        # This one has a password in a web address, and that is not SSH.
+        self.check("STOP", self.peek("run", "true", "https://me:secret@a.com:443/x"), "did not connect through me")
+
     def test_something_else(self):
         self.check("BAD", self.peek("run", "sh", "-c", "curl http://PEEK/"), "Your command talks without any lock.")
         self.check("STOP", self.peek("run", *self.client(b"\x00\x00\x00\x08\x04\xd2\x16\x2f"), "PEEK", self.dir / "first"), "is not TLS")
@@ -455,13 +474,55 @@ class Ssh(Case):
             with self.subTest(mine=mine, theirs=theirs), self.server(*theirs) as host:
                 self.check(word, self.peek("ssh", "x", path=self.fake(mine, host)), text)
 
+    def test_the_line_that_fixes_it(self):
+        # An ssh that stops at a name that it does not know, like the real one. So we must not give it a line with that name.
+        new, middle, old = "mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "curve25519-sha256"
+        for knows, theirs, line in (
+            ((new, middle, old), (new, old), f"  KexAlgorithms ^{new},{middle}"),
+            ((middle, old), (new, middle, old), f"  KexAlgorithms ^{middle}"),
+            ((middle, old), (new, old), None),
+            ((old,), (new, middle, old), None),
+        ):
+            with self.subTest(knows=knows, theirs=theirs), self.server(*theirs) as host:
+                name, port = host.split(":")
+                ssh = f"""mine={old},{",".join(k for k in knows if k != old)}
+if [ "$1" = -o ]; then
+  add=${{2#*^}}; for k in $(echo "$add" | tr , ' '); do case ,{",".join(knows)}, in *,$k,*) ;; *) echo "Unsupported $k" >&2; exit 255;; esac; done
+  mine=$add,$mine
+fi
+printf 'hostname {name}\nport {port}\nkexalgorithms %s\n' "$mine"""
+                done = self.peek("ssh", "x", path=self.path("perl", "nc", ssh=ssh + '"'))
+                self.check("BAD", done, f"use an old lock, {old}.", "so the fix is on your side.")
+                self.assertEqual([text for text in done.stdout.splitlines() if "KexAlgorithms" in text], [f"  {line}"] if line else [])
+
+    def test_an_address_of_git(self):
+        new = "mlkem768x25519-sha256"
+        with self.server(new) as host:
+            log = self.dir / "words"
+            name, port = host.split(":")
+            ssh = f'echo "$*" >>{log}; printf "hostname {name}\\nport {port}\\nkexalgorithms {new}\\n"'
+            path = self.path("perl", "nc", ssh=ssh)
+            for word, want in (
+                ("git@a.com:you/project.git", "git@a.com"),
+                ("git@a.com", "git@a.com"),
+                ("a.com", "a.com"),
+                ("ssh://git@a.com:22", "ssh://git@a.com:22"),
+            ):
+                self.check("GOOD", self.peek("ssh", "-p", "22", word, path=path))
+                self.assertEqual(log.read_text().splitlines()[-1], f"-G -p 22 {want}")
+
     def test_cannot_tell(self):
         with self.server("mlkem768x25519-sha256") as host:
             for extra in "proxyjump other\n", "proxycommand nc %h %p\n", "proxycommand nonenone\n":
                 self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host, extra)), "through another computer")
         with serve(always(b"HTTP/1.1 400 Bad\r\n\r\n")) as host:
             self.check("STOP", self.peek("ssh", "x", path=self.fake("a", host), wait=1), "did not answer like an SSH server")
-        self.check("STOP", self.peek("ssh", "x", path=self.path("perl", "nc", ssh="exit 255")), "ssh does not understand: ssh x")
+        self.check(
+            "STOP",
+            self.peek("ssh", "x", path=self.path("perl", "nc", ssh="echo no such option >&2; exit 255")),
+            "ssh does not understand: ssh x",
+            "  no such option",
+        )
 
     @unittest.skipUnless(shutil.which("ssh"), "needs ssh")
     def test_the_real_ssh(self):
@@ -526,16 +587,18 @@ class Everywhere(Case):
                 self.assertLessEqual(len(line), 80, line)
 
     def test_wrong_use(self):
-        for words in ("server",), ("server", "a", "b"), ("ssh",), ("run",), ("image",):
+        for words in ("server",), ("ssh",), ("run",), ("image",):
             self.check("STOP", self.peek(*words))
         for wait in "soon", "0", "-1", "9" * 30:
             self.check("STOP", self.peek("server", "x", PEEK_WAIT=wait), "PEEK_WAIT")
         self.assertEqual(self.peek("").returncode, 2)
-        for word, code in ("help", 0), ("--help", 0), ("-h", 0), ("serve", 2):
+        for word in "help", "--help", "-h":
             done = self.peek(word)
-            self.assertEqual(done.returncode, code)
+            self.assertEqual(done.returncode, 0)
             self.assertIn("sh peek.sh image IMAGE", done.stdout)
-            self.assertNotIn("#", done.stdout.replace("#readme", ""))
+            self.assertNotIn("#", done.stdout)
+        for word in "serve", "--json", "a b", "$(id)":
+            self.check("STOP", self.peek(word), f'I do not know "{word}".', "sh peek.sh help")
 
     def test_nothing_starts_during_the_cleanup(self):
         script = PEEK.read_text().removesuffix('main "$@"\n')
@@ -729,7 +792,7 @@ esac""".replace("DIR", str(self.dir))
         fakes = self.tools(curl=(NEW, OLD), git=(OLD,)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256"}
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux", **fakes)
         done = self.peek("image", "has-tools", path=path, wait=5)
-        self.check("BAD", done, "GOOD  curl", "GOOD  ssh", "BAD   git", "1 of 3 tools in has-tools use an old lock.")
+        self.check("BAD", done, "GOOD  curl", "GOOD  ssh", "BAD   git", "1 of 3 tools in has-tools use an old lock.", "not your app")
         with serve(picks(NEW)) as host:
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
