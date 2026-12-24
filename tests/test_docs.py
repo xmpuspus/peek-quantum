@@ -42,6 +42,11 @@ class Docs(unittest.TestCase):
         used = {v for p in PAGES for v in re.findall(r"xmpuspus/peek-quantum@v([\d.]+)", p.read_text())}
         self.assertEqual(used, {version})
 
+    def test_the_example_line_for_a_tool(self):
+        example = blocks(ROOT / "CONTRIBUTING.md", "sh")[0]
+        self.assertIn("curl) ", example)
+        self.assertIn(example, PEEK.read_text())
+
     def test_agent_numbers(self):
         """The table of AI agents in the README says the same as survey/agents.txt."""
         service = {
