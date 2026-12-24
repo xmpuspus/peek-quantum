@@ -1608,7 +1608,7 @@ case $1 in
     echo "${HTTPS_PROXY:-none}" >>DIR/docker-proxy; unset HTTPS_PROXY https_proxy JAVA_TOOL_OPTIONS
     while :; do case $1 in --rm|--init) shift;; --network) shift 2;; --name) echo "$2" >>DIR/names; shift 2;; -e) export "$2"; shift 2;;
       --entrypoint) entry=$2; shift 2;; *) break;; esac; done
-    image=$1; shift; echo "$JAVA_TOOL_OPTIONS" >>DIR/java; echo "$https_proxy" >>DIR/container-proxy
+    image=$1; shift; echo "$JAVA_TOOL_OPTIONS $no_proxy" >>DIR/java; echo "$https_proxy" >>DIR/container-proxy
     [ "$image" != bare ] || { echo "no sh in here" >&2; exit 127; }
     [ "$image" != liar ] || { echo "../../oops"; echo oops; exit; }
     exec $entry "$@";;
@@ -1632,7 +1632,7 @@ esac"""
         with serve(picks(NEW)) as host:
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
-            done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own)
+            done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own, around="secret")
             self.check("GOOD", done, "has-tools and 127.0.0.1 use the new lock")
             # With a remote Docker, the docker command itself uses a proxy. We must not catch that one.
             self.assertEqual((self.dir / "docker-proxy").read_text().split()[-1], own)
