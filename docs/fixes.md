@@ -5,6 +5,7 @@ Find the part that the answer blames, and change it. Then run the same check aga
 | The answer blames | Go to |
 |---|---|
 | An image or a program on Debian 12 | [Debian 12 has an old OpenSSL](#debian-12-has-an-old-openssl) |
+| `git` on Debian or Ubuntu | [git uses another library there](#git-uses-another-library-on-debian-and-ubuntu) |
 | `java` | [Java needs version 25](#java-needs-version-25) |
 | `ssh` | [SSH puts an old lock first](#ssh-puts-an-old-lock-first) |
 | `git`, `curl`, `python3` or `ruby` on a Mac | [macOS has its own old library](#macos-has-its-own-old-library) |
@@ -25,6 +26,14 @@ In a Dockerfile, change `bookworm` to `trixie`:
 
 Your own packages then come from Debian 13 too, so run your tests.
 
+Ubuntu 22.04 and 24.04 have version 3.0 as well, and Ubuntu 26.04 has the new lock.
+
+## git uses another library on Debian and Ubuntu
+
+There, `git` uses GnuTLS for HTTPS, and not OpenSSL. In our tests on 24 December 2026, it offered only old locks, also on Debian 13 and Ubuntu 26.04. We do not know a setting that fixes it.
+
+Use an SSH address for your projects, for example `git@github.com:you/project.git`. Then [check SSH](#ssh-puts-an-old-lock-first).
+
 ## Java needs version 25
 
 In our survey, Java 8, 11, 17 and 21 offer only old locks. Java 25 and 27 offer the new one:
@@ -40,27 +49,38 @@ If you cannot change the version, put a proxy such as nginx in front, and let th
 
 SSH uses the first lock of your list that the server has too. The ssh of macOS 15 has the new lock, but its settings put an old one first.
 
-Add this line at the top of `~/.ssh/config`, above the first `Host`:
+**The right line depends on your version of ssh.** If ssh does not know a name in the line, it stops. Then you cannot connect at all. So look at your version first, with `ssh -V`:
 
-```
-KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512
-```
+| Your version | For example | Value for `KexAlgorithms` |
+|---|---|---|
+| 9.9 or newer | macOS 15, Debian 13, Ubuntu 26.04 | `^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com` |
+| 8.5 to 9.8 | Debian 12, Ubuntu 22.04 and 24.04 | `^sntrup761x25519-sha512@openssh.com` |
+| Older | Ubuntu 20.04 | Update ssh first |
 
-The `^` moves these two to the front and keeps the rest of the list. [This worked](../survey/servers.txt) with GitHub, GitLab and Bitbucket. You can try it before you change the file:
+Try the value before you change a file. This command leaves your settings alone:
 
 ```sh
-sh peek.sh ssh -o KexAlgorithms=^mlkem768x25519-sha256 github.com
+sh peek.sh ssh -o KexAlgorithms=^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com github.com
 ```
 
-An old ssh may not know one of the two and stop with an error. Then remove the one that it shows. The second one, with `sntrup761`, is an older design that is also made to stay safe.
+If it says GOOD, add the line at the top of `~/.ssh/config`, above the first `Host`. This is the line for version 9.9 or newer:
+
+```
+KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
+```
+
+The `^` moves these names to the front and keeps the rest of the list. The name with `sntrup761` is an older design that is also made to stay safe.
+
+On 24 December 2026, the first value worked with GitHub, GitLab and Bitbucket. The second one worked with GitHub only. GitLab and Bitbucket had only the newer design, so they need ssh 9.9 or newer on your side.
 
 ## macOS has its own old library
 
 The `git`, `curl`, `python3` and `ruby` of macOS 15 use a library that offers only old locks. The `git` of Homebrew uses the same library.
 
-- **git:** use an SSH address, for example `git@github.com:you/project.git`. Add the line for SSH above.
+- **git:** use an SSH address, for example `git@github.com:you/project.git`. Then add [the line for SSH](#ssh-puts-an-old-lock-first).
 - **python3:** install Python with `brew install python`. It got GOOD on our Mac on 23 December 2026.
-- **curl and ruby:** install them with Homebrew too, and check the new copy before you trust it:
+- **ruby:** install it with `brew install ruby`, and check it again.
+- **curl:** install it with `brew install curl`. Your Mac still starts the old one, so use the full path of the new one:
 
 ```sh
 sh peek.sh run "$(brew --prefix)/opt/curl/bin/curl" https://example.com
