@@ -92,4 +92,10 @@ class Mcp(Case):
         manifest = json.loads((ROOT / "mcp/manifest.json").read_text())
         [tools] = self.talk({"id": 1, "method": "tools/list"})
         self.assertEqual([t["name"] for t in manifest["tools"]], [t["name"] for t in tools["result"]["tools"]])
-        self.assertEqual(manifest["version"], re.search(r"Version ([\d.]+),", PEEK.read_text())[1])
+        version = re.search(r"Version ([\d.]+),", PEEK.read_text())[1]
+        entry = json.loads((ROOT / "mcp/server.json").read_text())
+        self.assertEqual((manifest["version"], entry["version"]), (version, version))
+        self.assertLessEqual(len(entry["description"]), 100, "the registry refuses a longer one")
+        # Each fixed download address must give this version.
+        for text in entry["packages"][0]["identifier"], (ROOT / "skills/peek-quantum/SKILL.md").read_text():
+            self.assertEqual(re.findall(r"releases/download/v([\d.]+)/", text), [version])

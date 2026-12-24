@@ -2,9 +2,20 @@
 
 ## 0.3.0
 
+New:
+
 - `sh peek.sh csv FILE` writes the answers of a list as a table for a spreadsheet.
-- AI assistants can run the checks: there is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
-- A new test compares `fix` with the real Docker on random Dockerfiles.
+- AI assistants can run the checks. There is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
+
+Repaired:
+
+- On a full disk, the check of several servers could say "all 0 servers use the new lock". It says STOP now.
+- If the platform of an image is in an `ARG` line, `fix` says STOP. Before, it checked the platform of your computer.
+- `all` does not pass the password for a proxy on to a server any more.
+- `fix` also shows the change if `--platform` is on a line of its own.
+- On a Mac, `all` first checks that `lsof` works.
+
+A new test compares `fix` with the real Docker on random Dockerfiles.
 
 ## 0.2.0
 
