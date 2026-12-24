@@ -825,24 +825,35 @@ else:
         (proc / "self").mkdir()
         (proc / "self/stat").touch()
         text = PEEK.read_text()
-        code = text[text.index("  sub closed {") : text.index("  my $looks = 0;")].replace("/proc", str(proc))
-        wait = "select undef, undef, undef, 0.001 if $look > 100"
+        code = text[text.index("  sub look {") : text.index("  my $looks = 0;")].replace("/proc", str(proc))
+        wait = "select undef, undef, undef, 0.001 if $more > 100"
         owner = f'(stat "{proc}/$pid")[4]'
         for part in wait, owner:
             self.assertIn(part, code)
-        opens, ends = (code.replace(wait, f"{step} if $look > 100") for step in (f'chmod 0755, "{fd}"', f'rename "{proc}/7", "{proc}/8"'))
+        opens = code.replace(wait, f'chmod 0755, "{fd}" if $more > 100')
+        ended = code.replace(wait, f'(chmod 0755, "{fd}"), unlink "{fd}/0" if $more > 100')
+        gone = code.replace(wait, f'rename "{proc}/7", "{proc}/8" if $more > 100')
         for steps, user, want in (
             (opens, "$>", "open"),
             (code, "$>", "hidden"),
             (opens, "$> + 1", "hidden"),
             (opens.replace(owner, "$> + 1"), "$>", "hidden"),  # sudo has another user right after its start
-            (ends, "$>", "hidden"),
-            (code, "$>", "open"),  # it was gone before our first look
+            (ended, "$>", "hidden"),  # root in a container can open the empty folder of a program that ended
+            (gone, "$>", "hidden"),
         ):
-            if fd.exists():
-                fd.chmod(0)
             steps += f'print hidden(7, {user}, "S", "a program") ? "hidden" : "open"'
-            self.assertEqual(subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True).stdout, want)
+            for mode in 0, 0o400:  # Linux refuses the folder, or only the files in it
+                if not fd.exists():
+                    (proc / "8").rename(proc / "7")
+                fd.chmod(0o755)
+                if not os.path.lexists(fd / "0"):
+                    (fd / "0").symlink_to("/dev/null")
+                fd.chmod(mode)
+                done = subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True)
+                self.assertEqual(done.stdout, want, (mode, steps))
+        # The folder is still gone. A program that was gone before our first look does not count.
+        self.assertFalse(fd.exists())
+        self.assertEqual(subprocess.run(["perl", "-e", steps], capture_output=True, text=True, check=True).stdout, "open")
 
     def test_without_input(self):
         # Some build systems close the input. The answer must still be STOP, and not an exit code that means BAD.

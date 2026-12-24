@@ -702,15 +702,17 @@ relay='
   # Does the system hide the connections of this program from us? It does that if the program runs as another user, for example with
   # sudo. In a container, even root cannot see them. The programs with these names do not connect to a server.
   # On Linux, one of our own programs looks like that too, for a tiny moment while it starts. So look again until it is clear.
-  # Only if we get in, it is open. If it has another user by then, as sudo has, or if it is gone, we count it as hidden.
-  sub closed { opendir my $list, "/proc/$_[0]/fd" or return $! == 2 ? undef : $! == 13; my ($one) = grep /\d/, readdir $list;
-    defined $one && !defined readlink("/proc/$_[0]/fd/$one") && $! == 13 }
+  # After a refusal, it is open only if we can read one of its files. In each other case we count it as hidden: it has another
+  # user by now, as with sudo, or it is gone. A program that ended has an empty folder, and root can open that one.
+  sub look { opendir my $list, "/proc/$_[0]/fd" or return $! == 13 ? "refused" : ""; my ($one) = grep /\d/, readdir $list;
+    return "" if !defined $one; defined readlink("/proc/$_[0]/fd/$one") ? "open" : $! == 13 ? "refused" : "" }
   sub hidden { my ($pid, $uid, $state, $name) = @_; return 0 if $state =~ /^Z/ || $name =~ /^(ps|top|crontab|ssh-agent|gpg-agent)$/;
     return $> && $uid != $> if !-r "/proc/self/stat";
-    for my $look (1 .. 120) {
-      my $closed = closed($pid); return $look > 1 if !defined $closed; return 0 if !$closed;
+    return 0 if look($pid) ne "refused";
+    for my $more (1 .. 120) {
       my $owner = (stat "/proc/$pid")[4]; return 1 if $uid != $> || !defined $owner || $owner != $>;
-      select undef, undef, undef, 0.001 if $look > 100 }
+      select undef, undef, undef, 0.001 if $more > 100;
+      return 0 if look($pid) eq "open" }
     1 }
   my $looks = 0; my %others = map { $_->[0] => 1 } grep { $_->[2] == $group } all();
   sub grow {
