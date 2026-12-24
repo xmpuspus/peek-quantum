@@ -104,7 +104,7 @@ This table is about the language in the image, and not about your app. For examp
 | The tools in a container image, or a command in it | `sh peek.sh image my-app python app.py` |
 | The images in a Dockerfile, with a tested fix | `sh peek.sh fix Dockerfile` |
 | Your SSH settings with a server. `git push` can use them too | `sh peek.sh ssh github.com` |
-| [A list of servers and images](docs/ci.md#one-list-checks-all-your-servers-and-images), for a dated record | `sh peek.sh list all.txt` |
+| [A list of servers and images](docs/ci.md#one-list-checks-all-your-servers-and-images), for a dated record. Write `csv` in place of `list` to get a table for a spreadsheet | `sh peek.sh list all.txt` |
 
 ## It says GOOD, BAD or STOP
 
@@ -154,7 +154,7 @@ sh peek.sh run ./my-app --url https://PEEK/
 An update of a base image can bring the old lock back, and your app does not notice it. This job does:
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.2.0
+- uses: xmpuspus/peek-quantum@v0.3.0
   with:
     image: my-app:latest
     run: python -c "import requests; requests.get('https://example.com')"
@@ -163,6 +163,18 @@ An update of a base image can bring the old lock back, and your app does not not
 Put your own image, library and server there.
 
 You can also copy `peek.sh` into your repo and call it from any build system. [Here are recipes](docs/ci.md) for GitHub Actions, GitLab and a daily check of all your servers.
+
+## Your AI assistant can run the checks
+
+| You use | Do this once |
+|---|---|
+| Claude Code, or another agent that reads skills | Copy the folder [skills/peek-quantum](skills/peek-quantum/SKILL.md) into `~/.claude/skills/` |
+| Claude Desktop | Download `peek-quantum.mcpb` from [the newest release](https://github.com/xmpuspus/peek-quantum/releases/latest), and open it |
+| Another app with MCP | Let it start `perl mcp/server.pl` from a copy of this repo |
+
+Then ask, for example: "Which of these servers still have an old lock: github.com, gitlab.com, example.com?"
+
+The checks run on your own computer, and not on a server of ours. The MCP server has only the checks that do not start your programs or images.
 
 ## It checks one thing, and not everything
 

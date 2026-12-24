@@ -27,6 +27,9 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd
       - run: python3 -m unittest -v
+      # Does "fix" read a Dockerfile as the real Docker does?
+      - if: runner.os == 'Linux'
+        run: python3 -m tests.dockerfiles
 
   lint:
     runs-on: ubuntu-latest

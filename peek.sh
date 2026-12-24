@@ -11,11 +11,12 @@
 #   sh peek.sh fix DOCKERFILE    try newer images, show the change
 #   sh peek.sh ssh HOST          your SSH settings
 #   sh peek.sh list FILE         one check on each line
+#   sh peek.sh csv FILE          the same, for a spreadsheet
 #
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.2.0, MIT License
+# Version 0.3.0, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -369,6 +370,8 @@ check_servers() { # HOST...
 check_list() { # FILE
   [ -f "$1" ] && [ -r "$1" ] || cannot "I cannot read the file $1."
   tr -d '\r' <"$1" | grep -v '^[[:space:]]*\(#.*\)\{0,1\}$' >"$tmp/list" || cannot "there is no line in $1 that I can check."
+  # For a spreadsheet, the rows go to standard output, and the text for people goes to standard error.
+  [ -z "$csv" ] || { exec 3>&1 1>&2; echo checked_at,check,target,answer,lock,accepted_until,detail >&3; }
   echo "Checked on $(date -u '+%Y-%m-%d at %H:%M UTC'):"; echo
   check_many "$tmp/list" checks
 }
@@ -393,6 +396,7 @@ check_many() { # FILE WHAT
       *) unknown=$((unknown + 1)) answer=STOP;;
     esac
     printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$line"
+    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$(lock_in "$line")" "${until#until }" "$line" >&3
   done <"$1"
   echo
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
@@ -402,6 +406,9 @@ check_many() { # FILE WHAT
   [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list."
   good "all $all $what use the new lock."
 }
+row() { comma=; for field; do printf '%s"%s"' "$comma" "$(printf %s "$field" | sed 's/"/""/g')"; comma=,; done; echo; }
+# The name of the lock is behind the last comma of our sentence, for example "github.com accepts only an old lock, X25519."
+lock_in() { case $1 in *"TLS 1.2."*) echo TLS 1.2;; *" lock"*", "*.*) printf '%s\n' "$1" | sed 's/.* lock[^,]*, \([A-Za-z0-9@._-]*\)\..*/\1/; s/\.$//';; esac; }
 one_check() { # CHECK NAME [until DATE]
   case $3 in ''|"until "20[0-9][0-9]-0[1-9]-[0-3][0-9]|"until "20[0-9][0-9]-1[0-2]-[0-3][0-9]) ;; *) cannot "\"$1 $2 $3\" has an end that I do not know. Write: until 2027-06-30";; esac
   case $3 in *-00|*-3[2-9]|*-02-3[01]|*-0[469]-31|*-11-31) cannot "\"$3\" is not a day.";;
@@ -751,7 +758,7 @@ relay='
     else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Proxy-)?Connection:[^\r]*}{}gi;
       $head =~ s{\r\n}{\r\nConnection: close\r\n}; syswrite $out, $head }
     # In plain HTTP, pass on only the body that belongs to this request. The next request can be for another server.
-    my $body = $head =~ /\r\nContent-Length: *(\d+)/i ? $1 : 0;
+    my $body = $head =~ /\r\nContent-Length:[ \t]*(\d+)/i ? $1 : 0;
     my $chunked = $head =~ /\r\nTransfer-Encoding:/i; my ($rest, $part) = (0, "");   # chunked: a size, that many bytes, and so on, until size 0
     my $leave = sub { kill KILL => getppid; exit };
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
@@ -784,6 +791,8 @@ check_all() { # COMMAND...
     eval "[ -z \"\${$setting:-}\" ]" || cannot "your settings have a proxy ($setting), and I cannot follow it."
   done
   [ -r /proc/net/tcp ] || [ -x /usr/sbin/lsof ] || command -v lsof >/dev/null 2>&1 || cannot "I need lsof to follow a whole command on this system."
+  [ -r /proc/net/tcp ] || PATH=$PATH:/usr/sbin perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or exit;
+    exit(`lsof -nP -a -p $$ -iTCP -Fn 2>/dev/null` !~ /:@{[$s->sockport]}$/m)' || cannot "lsof does not work here, so I could miss connections."
   name=${1##*/}; case $name in env|sh|bash) name="Your command";; esac
   folder
   keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
@@ -907,7 +916,7 @@ images_in() { # DOCKERFILE
     for (round = 0; round < 20 && match(name, /\$([{][A-Za-z0-9_]+(:-[^}]*)?[}]|[A-Za-z0-9_]+)/); round++) {
       v = d = substr(name, RSTART + 1, RLENGTH - 1); gsub(/[{}]/, "", v)
       if ((at = index(v, ":-"))) { d = substr(v, at + 2); v = substr(v, 1, at - 1) } else d = "\001" d   # we do not know the value
-      name = substr(name, 1, RSTART - 1) (v in value ? value[v] : d) substr(name, RSTART + RLENGTH) }
+      name = substr(name, 1, RSTART - 1) (v in value && (value[v] != "" || !at) ? value[v] : d) substr(name, RSTART + RLENGTH) }
     gsub(/\001/, "$", name)
     if (name != "scratch" && !(tolower(name) in stage)) show(name, w[i])
     if (toupper(w[i + 1]) == "AS") stage[tolower(w[i + 2])] = 1; next }
@@ -983,7 +992,8 @@ check_fix() { # DOCKERFILE|IMAGE
       NR == 1 && sub(/^\357\273\277/, "") { mark = "\357\273\277" }
       { this = $0; sub(/\r$/, "", this) }
       inside(this) || this ~ /^[ \t]*(#.*)?$/ { print mark $0; mark = ""; next }
-      { if (!more) { so_far = ""; step = toupper($1); its = match($0, /--platform=[^ \t]+/) ? substr($0, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = "" }
+      { if (!more) { so_far = ""; step = toupper($1) }
+        its = match(so_far this, /--platform=[^ \t]+/) ? substr(so_far this, RSTART + 11, RLENGTH - 11) : ""; if (its ~ /[$]/) its = ""
         more = goes_on(this); if (more) sub(/\\[ \t]*$/, "", this); else ends = scripts(so_far this) }
       step == "FROM" && its == platform || platform == "" && (step == "COPY" || step == "RUN") { rest = $0; $0 = ""
         while ((i = index(rest, old))) { whole = place($0 substr(rest, 1, i - 1)) && substr(rest, i + length(old), 1) ~ /^[ \t\r,]?$/
@@ -1033,7 +1043,7 @@ main() {
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
-  image='' box='' gentle='' proxy='' platform='' family=any
+  image='' box='' gentle='' proxy='' platform='' csv='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in
@@ -1046,6 +1056,7 @@ main() {
       check_command "$name" 127.0.0.1 "$@";;
     all) shift; [ $# -gt 0 ] || cannot "give me a command to run."; check_all "$@";;
     fix) [ $# -eq 2 ] || cannot "give me a Dockerfile or an image, for example: sh peek.sh fix Dockerfile"; check_fix "$2";;
+    csv) [ $# -eq 2 ] || cannot "give me a file, for example: sh peek.sh csv servers.txt"; csv=yes; check_list "$2";;
     list) [ $# -eq 2 ] || cannot "give me a file, for example: sh peek.sh list servers.txt"; check_list "$2";;
     image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
     server) shift; [ $# -gt 0 ] || cannot "give me a server, for example: sh peek.sh server example.com"; check_servers "$@";;

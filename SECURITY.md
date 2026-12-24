@@ -46,6 +46,8 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - On Linux, that container uses the network of your computer. So check only images that you trust.
 - It writes to one new temporary folder, and it removes that folder at the end.
 - It does not send reports, and it does not look for updates.
+- The MCP server (`mcp/server.pl`) can check servers, SSH and the tools on this computer. It cannot start `run`, `all`, `image` or `fix`.
+- The MCP server accepts only host names and ports. It starts the script without a shell in between.
 
 ## Which versions get fixes
 

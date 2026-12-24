@@ -1,0 +1,26 @@
+{
+  "manifest_version": "0.3",
+  "name": "peek-quantum",
+  "display_name": "peek-quantum",
+  "version": "0.3.0",
+  "description": "Find the connections that somebody can record today and open later with a quantum computer.",
+  "long_description": "Checks which servers, SSH settings and tools on this computer use post-quantum key exchange (ML-KEM). It runs one shell file on your own computer. It does not need an account or a key, and it does not send reports.\n\nTry: \"Which of these servers can somebody record now and open later: github.com, gitlab.com, example.com?\"",
+  "author": { "name": "Xavier Puspus", "url": "https://github.com/xmpuspus" },
+  "repository": { "type": "git", "url": "https://github.com/xmpuspus/peek-quantum.git" },
+  "homepage": "https://github.com/xmpuspus/peek-quantum",
+  "documentation": "https://github.com/xmpuspus/peek-quantum#readme",
+  "support": "https://github.com/xmpuspus/peek-quantum/issues",
+  "license": "MIT",
+  "keywords": ["post-quantum", "ml-kem", "tls", "ssh", "security"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server.pl",
+    "mcp_config": { "command": "/usr/bin/perl", "args": ["${__dirname}/server.pl"], "env": {} }
+  },
+  "tools": [
+    { "name": "check_servers", "description": "Tests if servers accept post-quantum key exchange over TLS." },
+    { "name": "check_ssh", "description": "Tests which key exchange your SSH settings give with a server." },
+    { "name": "check_this_computer", "description": "Tests which tools on this computer offer post-quantum key exchange." }
+  ],
+  "compatibility": { "platforms": ["darwin", "linux"] }
+}

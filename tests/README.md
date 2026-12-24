@@ -26,6 +26,8 @@ sh tests/small.sh
 | `test_checks.py` | All checks give the right word, blame the right side, and end with the right number. This holds in every shell on the computer, with Perl and with `nc`. The script removes its files and stops the programs that it started, also after Control-C. A program that goes around `all` does not get a GOOD. |
 | `test_real.py` | OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock from two messages. The samples from real programs give the right list too. This one needs OpenSSL 3.5 or newer. |
 | `test_docs.py` | The commands and numbers in the documentation are right. |
+| `test_mcp.py` | The MCP server gives the same answers as the script, to old and new clients. No input can start a command. |
+| `dockerfiles.py` | `fix` sees the same images as the real Docker in random Dockerfiles, and it changes only their lines. This one needs Docker. |
 | `recorder.sh` | A packet recorder sees the same connections as `all`, for 20 real commands. [The last result](recorder.txt) has a date. This one needs Docker and about 12 GB, so GitHub does not run it. |
 | `small.sh` | The main checks also pass on small systems, such as Alpine and Fedora, with their own kind of `nc`. |
 

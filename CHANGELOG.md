@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0
+
+- `sh peek.sh csv FILE` writes the answers of a list as a table for a spreadsheet.
+- AI assistants can run the checks: there is a skill for coding agents, and an MCP server for Claude Desktop and other apps.
+- A new test compares `fix` with the real Docker on random Dockerfiles.
+
 ## 0.2.0
 
 New checks:

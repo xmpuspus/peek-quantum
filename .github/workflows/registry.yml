@@ -1,0 +1,40 @@
+# After a release, put the new version of the MCP server in the official MCP registry.
+# There is no password or key here. GitHub itself proves to the registry which repo this job belongs to.
+name: registry
+
+on:
+  release:
+    types: [published]
+
+permissions: {}
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+      TOOL: https://github.com/modelcontextprotocol/registry/releases/download/v1.8.41/mcp-publisher_linux_amd64.tar.gz
+      TOOL_SHA256: 19c312e8ca959461cdcd66dd64439a0cbfba0ba0ad546faf9ab2b69d66955821
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The bundle must hold the files of this tag, and nothing else.
+      - run: |
+          gh release download "$TAG" --pattern peek-quantum.mcpb
+          mkdir bundle && unzip -q peek-quantum.mcpb -d bundle
+          mkdir expected && cp peek.sh LICENSE mcp/server.pl mcp/manifest.json expected/
+          diff -r expected bundle
+      - run: |
+          curl -fsSL -o tool.tar.gz "$TOOL"
+          echo "$TOOL_SHA256  tool.tar.gz" | sha256sum -c -
+          tar xzf tool.tar.gz mcp-publisher
+          sum=$(sha256sum peek-quantum.mcpb | cut -d ' ' -f 1)
+          jq --arg sum "$sum" '.packages[0].fileSha256 = $sum' mcp/server.json > server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish

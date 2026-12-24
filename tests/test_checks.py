@@ -1,6 +1,7 @@
 """The five checks, against servers and programs on this computer. Some of them are broken, slow or dishonest."""
 
 import contextlib
+import csv
 import os
 import re
 import shutil
@@ -96,6 +97,27 @@ class Server(Case):
         self.write("list", "# nothing\n\n")
         self.check("STOP", self.peek("list", "list"), "there is no line in list")
         self.check("STOP", self.peek("list", "gone"), "I cannot read the file gone.")
+
+    def test_a_table_for_a_spreadsheet(self):
+        with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
+            self.write("list", f'server {new}\nserver {old} until 2099-06-30\nserver a"b,c\nserver nothing.invalid\n')
+            done = self.peek("csv", "list")
+        self.assertEqual(done.returncode, 2)
+        self.assertIn("STOP: I could not check 2 of 4 checks.", done.stderr)
+        head, *rows = csv.reader(done.stdout.splitlines(), strict=True)
+        self.assertEqual(head, "checked_at check target answer lock accepted_until detail".split())
+        self.assertEqual(
+            [row[1:6] for row in rows],
+            [
+                ["server", new, "GOOD", "X25519MLKEM768", ""],
+                ["server", old, "BAD", "X25519", "2099-06-30"],
+                ["server", 'a"b,c', "STOP", "", ""],
+                ["server", "nothing.invalid", "STOP", "", ""],
+            ],
+        )
+        for row in rows:
+            self.assertRegex(row[0], r"^20\d\d-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+            self.assertIn(row[2].split(":")[0], row[6])
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
@@ -629,6 +651,7 @@ if kind == "two":
         print("second", b"")
 else:
     size = "Transfer-Encoding: chunked" if kind.startswith("chunk") else "Content-Length: 19"
+    size = size.replace(" ", "\\t") if kind == "length with a tab" else size
     text = b"GET http://b/, then " if kind == "looks like a request" else b"card=1234, then "
     size = size.replace("19", str(len(text) + 3))
     line.sendall(f"POST http://{a}/pay HTTP/1.1\\r\\nHost: {a}\\r\\n{size}\\r\\n\\r\\n".encode())
@@ -658,7 +681,7 @@ else:
             self.assertIn("connection:", done.stdout)
             for name in seen:
                 self.assertNotIn(b"my-password", seen[name], "no server must get the second request")
-            for kind in "length", "chunked", "line break", "looks like a request":
+            for kind in "length", "length with a tab", "chunked", "line break", "looks like a request":
                 seen["a"] = b""
                 look = f'{sys.executable} {script} {a} {b} "{kind}"; grep -rl card= "$TMPDIR" || echo "not on the disk"'
                 self.check("BAD", self.peek("all", "sh", "-c", look), "answer True\nnot on the disk\n")
@@ -852,7 +875,8 @@ class Fix(Case):
         )
         seen = self.inside('images_in "$1"', "Dockerfile")
         self.assertEqual(
-            seen, "node:22 node:22 -\npython:3.12-slim-bookworm python:$V-slim-${D} linux/amd64\nalpine:3.20 ${X:-alpine:3.20} -\n"
+            seen,
+            "node:22 node:22 -\npython:3.12-slim-bookworm python:$V-slim-${D} linux/amd64\nalpine:3.20 ${X:-alpine:3.20} -\n",
         )
         # Files can come from an image too, and not only from another stage.
         self.write(
@@ -1051,6 +1075,18 @@ class Fix(Case):
         # On a full disk the answer of a check gets lost. That is not a GOOD.
         for lost in "check_image() { echo '  GOOD  git'; }", "cp() { return 1; }":
             self.assertRegex(self.inside(lost + "; tmp=$PWD/tmp; check_fix Dockerfile"), r"STOP.*Is the disk full\? ?\n[^G]*$")
+        # The platform can be on a line of its own. An empty ARG has the value behind ":-".
+        self.write(
+            "Dockerfile",
+            "ARG V=\nFROM python:${V:-3.12}-bookworm\nFROM \\\n  --platform=linux/arm64 \\\n  a/b:1-bookworm\n",
+        )
+        self.assertEqual(
+            self.inside('images_in "$1"', "Dockerfile"),
+            "python:3.12-bookworm python:${V:-3.12}-bookworm -\na/b:1-bookworm a/b:1-bookworm linux/arm64\n",
+        )
+        seen = self.inside(steps)
+        self.assertIn("\n+FROM python:${V:-3.12}-trixie\n", seen)
+        self.assertIn("\n+  a/b:1-trixie\n", seen)
         # A tool that is gone is not repaired.
         self.write("Dockerfile", "FROM own/x:1-bookworm\n")
         tools = """check_image() { case $1 in

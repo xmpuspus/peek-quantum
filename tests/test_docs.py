@@ -106,7 +106,7 @@ class Docs(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", r["digest"]) for r in rows))
 
     def test_commands_have_the_right_form(self):
-        known = {"run", "all", "image", "fix", "server", "ssh", "list"}
+        known = {"run", "all", "image", "fix", "server", "ssh", "list", "csv"}
         seen = set()
         for page in PAGES:
             for text in blocks(page, "sh", ""):
