@@ -1,6 +1,6 @@
 #!/bin/sh
 # The answers of 40 servers that developers use every day: code, packages, images, system downloads, sign-in and AI.
-# Each server gets one or two first messages on each of its addresses.
+# Each server gets one to three first messages on each of its addresses.
 #   sh survey/servers.sh > survey/servers.txt
 cd "$(dirname "$0")/.." || exit 1
 echo "Checked on $(date -u '+%d %B %Y'), from $(uname -s) $(uname -r)"

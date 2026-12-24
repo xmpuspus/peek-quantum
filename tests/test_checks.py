@@ -40,7 +40,7 @@ class Server(Case):
     def test_new_lock(self):
         with serve(picks(NEW, OLD)) as host:
             for address in host, f"https://{host}/page?x=1", f"tls://{host}":
-                self.check("GOOD", self.peek("server", address), "127.0.0.1 accepts the new lock, X25519MLKEM768.")
+                self.check("GOOD", self.peek("server", address), f"{host} accepts the new lock, X25519MLKEM768.")
 
     def test_old_lock(self):
         for group, name in ((OLD, "X25519"), (0x17, "P-256"), (0x18, "P-384")):
@@ -91,8 +91,9 @@ class Server(Case):
 
     def test_other_new_locks(self):
         for group, name in ((0x11EB, "SecP256r1MLKEM768"), (0x11ED, "SecP384r1MLKEM1024"), (0x202, "MLKEM1024")):
+            # The port is a part of the answer, because one computer can have several servers.
             with serve(picks(group, OLD)) as host:
-                self.check("GOOD", self.peek("server", host), f"accepts the new lock, {name}.")
+                self.check("GOOD", self.peek("server", host), f"{host} accepts the new lock, {name}.")
 
     def test_tls_1_2(self):
         def answer(line):
@@ -149,6 +150,10 @@ class Server(Case):
         with serve(lambda line: (read_hello(line), line.sendall(reply(0x6399)), line.recv(1))) as host:
             done = self.peek("run", *self.client(hello((0x6399, OLD))), host, self.dir / "first")
             self.check("STOP", done, "use X25519Kyber768Draft00, an old draft of the new lock.", "so update")
+        # Locks from other drafts have ML-KEM too, and some programs offer them.
+        with serve(lambda line: (read_hello(line), line.sendall(reply(0x11F0)), line.recv(1))) as host:
+            done = self.peek("run", *self.client(hello((0x11F0, OLD))), host, self.dir / "first")
+            self.check("GOOD", done, "use the new lock, SecP384r1MLKEM768.")
 
     def test_second_pick_that_we_did_not_offer(self):
         tries = []
@@ -227,7 +232,7 @@ class Server(Case):
             with serve(picks(NEW, log=seen), 0, socket.AF_INET6) as host:
                 port = host.split(":")[1]
                 for address in f"[::1]:{port}", f"https://[::1]:{port}/x":
-                    self.check("GOOD", self.peek("server", address), "::1 accepts the new lock")
+                    self.check("GOOD", self.peek("server", address), "[::1]:", " accepts the new lock")
                 self.check("GOOD", self.peek("run", *self.client(), f"[::1]:{port}", self.dir / "first"), "::1 use the new lock")
         except OSError:
             self.skipTest("this computer has no ::1")

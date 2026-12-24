@@ -119,6 +119,7 @@ This table is about the language in the image, and not about your app. For examp
 | The answer blames | The usual fix |
 |---|---|
 | A program or an image on Debian 12 | Change `bookworm` to `trixie`. `sh peek.sh fix Dockerfile` tries it for you |
+| Red Hat 9 | `sudo update-crypto-policies --set DEFAULT:PQ`, then restart |
 | `ssh` | Run `sh peek.sh ssh github.com`. It tries a line on your computer, and then it shows you that line |
 | `git` | Use an SSH address, such as `git@github.com:you/project.git` |
 | `curl`, `python3` or `ruby` on a Mac | Install a newer one, for example with Homebrew |
@@ -169,6 +170,7 @@ You can also copy `peek.sh` into your repo and call it from any build system. [H
 |---|---|
 | Can somebody record this connection and open it later? | Yes |
 | Which side must change, the program or the server? | Yes |
+| Can a network device in front of the server break the new lock? | Yes. We send a long first message, as programs do. Some devices drop it |
 | Did `all` see every connection? | Not always. It shows most programs that go around it. A very short connection, some HTTP/3, or a service such as Docker can escape |
 | Does it stop hackers? | No. We looked at [20 real attacks](https://github.com/xmpuspus/paste-quantum/blob/main/docs/attacks.md), and this check would not have stopped one of them |
 | Is the certificate of the server ready for quantum computers? | No. A recording does not help an attacker there |
@@ -214,6 +216,8 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 **Did AI just weaken the new lock?** In December 2026, AI companies published new research against such locks. Britain's NCSC [does not see a threat to the ML-KEM of today](https://www.ncsc.gov.uk/news/ncsc-statement-on-recent-post-quantum-cryptography-research). The usual new lock is X25519MLKEM768. It also keeps an old lock beside the new one, and an attacker must break both.
 
 **Why does github.com say BAD?** On 24 December 2026, it refuses the new lock over HTTPS. It accepts the new lock over SSH, so a `git push` over SSH can use it. [See the one line that you may need](docs/fixes.md#ssh-puts-an-old-lock-first).
+
+**Why does ssh warn me about this?** OpenSSH 10.1 and newer say "connection is not using a post-quantum key exchange algorithm" for an old lock. Run `sh peek.sh ssh HOST` with that host. You see which side must change, and the line for your settings if it is yours.
 
 **What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. The script also downloads container images that you do not have.
 

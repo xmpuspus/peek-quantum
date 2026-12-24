@@ -46,13 +46,14 @@ hex() { od -An -v -tx1 "$@" | tr -d ' \n'; }
 lock_name() {
   case $1 in
     11ec) echo X25519MLKEM768;; 11eb) echo SecP256r1MLKEM768;; 11ed) echo SecP384r1MLKEM1024;;
-    6399) echo "X25519Kyber768Draft00, an old draft";;
+    11e9) echo SecP256r1MLKEM512;; 11ea) echo MLKEM512X25519;; 11ee) echo curveSM2MLKEM768;; 11ef) echo MLKEM1024X448;; 11f0) echo SecP384r1MLKEM768;;
+    6399) echo "X25519Kyber768Draft00, an old draft";; 639a) echo "SecP256r1Kyber768Draft00, an old draft";;
     0200) echo MLKEM512;; 0201) echo MLKEM768;; 0202) echo MLKEM1024;;
     001d) echo X25519;; 001e) echo X448;; 0017) echo P-256;; 0018) echo P-384;; 0019) echo P-521;;
     010[0-4]) echo "finite-field Diffie-Hellman";; tls1.2) echo "that of TLS 1.2";; *) echo "number 0x$1";;
   esac
 }
-lock_age() { case $1 in 11e[bcd]|020[012]) echo new;; 6399) echo draft;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
+lock_age() { case $1 in 11e[9a-f]|11f0|020[012]) echo new;; 6399|639a) echo draft;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
 # A list with one new lock is new.
 list_age() {
   ages=" $(for lock in $1; do lock_age "$lock"; done | tr '\n' ' ')"
@@ -262,7 +263,7 @@ greeting() { # HOST full|new|both. "full" also has a key for the new lock, as mo
 }
 answer_to() { # HOST PORT full|new|both. The result is in "answer" and "over"
   answer=$(greeting "$1" "$3" | ask "$1" "$2"); split
-  case $3:$answer in both:11e[bd]|both:020*) answer=other;; esac   # we did not offer these
+  case $3:$answer in both:11e[!c]|both:11f0|both:020*) answer=other;; esac   # we did not offer these
 }
 
 # Listen on this computer for one program. As a proxy, first read which server it wants, and say yes.
@@ -328,23 +329,24 @@ check_server() {
   case $1 in [Hh][Tt][Tt][Pp]://*) cannot "that is a plain HTTP address, and plain HTTP does not have a lock." "To check HTTPS, leave out http://";; esac
   address "$1" 443
   # If the long message fails, try a short one. If only that one works, try the long one again, because a server can fail once.
+  at=$host; case $host:$port in *:443) ;; *:*:*) at="[$host]:$port";; *) at=$host:$port;; esac
   for kind in full new full; do
     answer_to "$host" "$port" $kind
     [ "$answer" != unreachable ] || cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"
     case $kind:$(lock_age "$answer") in
-      full:new) good "$host accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
+      full:new) good "$at accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
       new:new) ;;
       new:*) break;;
     esac
   done
-  [ "$kind" = new ] || cannot "$host has the new lock, but it does not answer a long first message." \
+  [ "$kind" = new ] || cannot "$at has the new lock, but it does not answer a long first message." \
     "Most programs send a long one, so they can fail here." "A device in front of the server may drop it."
   # A refusal can have other reasons. Offer old locks too before we blame the new one.
   answer_to "$host" "$port" both
   case $(lock_age "$answer") in
-    old) bad "$host accepts only an old lock$over, $(lock_name "$answer")." "$later" "Only its owner can change that." "If it is yours: $fixes";;
+    old) bad "$at accepts only an old lock$over, $(lock_name "$answer")." "$later" "Only its owner can change that." "If it is yours: $fixes";;
   esac
-  cannot "$host did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
+  cannot "$at did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
 }
 
 check_servers() { # HOST...

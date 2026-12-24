@@ -13,7 +13,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 | `run`, and `image` with a command | This program and this server picked the new lock a moment ago, for the first connection of the command |
 | `all` | Every connection in the table used the new lock |
 | `run` with `PEEK`, `image` without a command, or no words | This program offers the new lock. The server must accept it too |
-| `server` | This server accepted the new lock a moment ago |
+| `server` | This server accepted the new lock a moment ago, in a first message that is as long as the one of most programs |
 | `ssh` | The first lock that your settings and this server share is a new one |
 
 ## A GOOD leaves these things open
@@ -22,6 +22,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - `all` cannot see a service that already runs, such as Docker.
 - `all` can miss a program that ignores the proxy and connects for a very short time.
 - `all` can also miss a program that uses UDP, as some HTTP/3 programs do.
+- `all` can miss a program that `sudo` leaves in the background.
 - It looks up the name of the server itself. Options such as `curl --resolve` can send your program to another address.
 - It does not check who the server is. A dishonest server can pick the new lock and then not use it.
 - Somebody on the way can change the first answer.

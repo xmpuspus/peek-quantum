@@ -5,6 +5,7 @@ Find the part that the answer blames, and change it. Then run the same check aga
 | The answer blames | Go to |
 |---|---|
 | An image or a program on Debian 12 | [Debian 12 has an old OpenSSL](#debian-12-has-an-old-openssl) |
+| A program on Red Hat 9 | [Red Hat 9 needs one setting](#red-hat-9-needs-one-setting) |
 | `git` on Debian or Ubuntu | [git uses another library there](#git-uses-another-library-on-debian-and-ubuntu) |
 | `java` | [Java needs version 25](#java-needs-version-25) |
 | `ssh` | [SSH puts an old lock first](#ssh-puts-an-old-lock-first) |
@@ -34,6 +35,16 @@ Your own packages then come from Debian 13 too, so run your tests.
 
 Ubuntu 22.04 and 24.04 have version 3.0 as well, and Ubuntu 26.04 has the new lock.
 
+## Red Hat 9 needs one setting
+
+Red Hat Enterprise Linux 9.9 has the new lock, but it is off. This line switches it on for the whole system. Restart the computer after it:
+
+```sh
+sudo update-crypto-policies --set DEFAULT:PQ
+```
+
+We tried it in the official `ubi9` image on 24 December 2026. Before the line, `ssh`, `git`, `curl`, `openssl` and `python3` got BAD. After it, all five got GOOD. In the `ubi10` image, version 10.3, all five got GOOD without a change. [Red Hat explains the setting](https://www.redhat.com/en/blog/whats-new-post-quantum-cryptography-rhel-101).
+
 ## git uses another library on Debian and Ubuntu
 
 There, `git` uses GnuTLS for HTTPS, and not OpenSSL. In our tests on 24 December 2026, it offered only old locks, also on Debian 13 and Ubuntu 26.04. We do not know a setting that fixes it.
@@ -54,6 +65,14 @@ If you cannot change the version, put a proxy such as nginx in front, and let th
 ## SSH puts an old lock first
 
 SSH uses the first lock of your list that the server has too. The ssh of macOS 15 has the new lock, but its settings put an old one first.
+
+OpenSSH 10.1 and newer show this warning when a connection uses an old lock:
+
+```
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+```
+
+Then run `sh peek.sh ssh HOST` with the same host. If the server has only old locks, its owner must update it. If your side is the cause, the script shows the line to add. [The OpenSSH team explains the warning](https://www.openssh.com/pq.html).
 
 **The right line depends on your version of ssh.** If ssh does not know a name in the line, it stops. Then you cannot connect at all. So look at your version first, with `ssh -V`:
 
