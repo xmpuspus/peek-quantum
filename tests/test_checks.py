@@ -1574,7 +1574,7 @@ class Tools(Case):
             self.assertNotRegex(line.replace("example.com/x@latest", ""), r"\w\.(com|org|io|net)\b")
 
     def test_a_proxy_in_the_settings_of_a_tool(self):
-        inside = self.path(docker=self.DOCKER.replace("DIR", str(self.dir)), uname="echo Linux")
+        inside = self.path(docker=self.DOCKER.replace("DIR", str(self.dir)), uname="echo Linux", env="exit 127")  # few have env
         kube = "clusters: [{name: c, cluster: {proxy-url: 'http://PROXY'}}]\ncontexts: [{name: c, context: {cluster: c}}]\n"
         seen = []
         with serve(lambda line: seen.append(line.recv(99))) as proxy:
@@ -1590,9 +1590,9 @@ class Tools(Case):
             here = self.peek(**settings, wait=10)
             image = self.peek("image", "has-tools", **settings, path=f"{inside}:{os.environ['PATH']}", wait=10)
         self.assertEqual(seen, [], "the proxy must not hear from us")
-        for done in here, image:
-            self.assertRegex(done.stdout, "(GOOD|BAD) +curl", done.stderr)
-            self.assertNotRegex(done.stdout, "STOP +(git|curl|wget|kubectl) ")
+        for tool in filter(shutil.which, ("git", "curl", "wget", "kubectl")):
+            for done in here, image:
+                self.assertRegex(done.stdout, rf"(?m)^  (GOOD|BAD) +{tool}\b", done.stderr)
 
     # A stand-in for docker: it drops its own words, and runs the command here.
     DOCKER = r"""

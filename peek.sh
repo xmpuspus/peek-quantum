@@ -303,7 +303,7 @@ catch() { # COMMAND...
     word=$1; shift; n=$((n - 1))
     case $box:$word in
       ?*:@settings@)
-        echo "peek-$$-${d##*/}" >"$d/box"; set -- "$@" --name "peek-$$-${d##*/}" -e NO_PROXY= -e no_proxy=
+        echo "peek-$$-${d##*/}" >"$d/box"; set -- "$@" --name "peek-$$-${d##*/}" -e "NO_PROXY=$around" -e "no_proxy=$around"
         for name in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; do set -- "$@" -e "$name=$proxy"; done
         [ -z "$proxy" ] || set -- "$@" -e NODE_USE_ENV_PROXY=1 -e "JAVA_TOOL_OPTIONS=$java";;
       *) set -- "$@" "$word";;
@@ -582,9 +582,9 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     case ${list%%,*} in *mlkem*|*sntrup*) echo GOOD;; '') echo STOP;; *) case $list in *mlkem*|*sntrup*) echo "BAD has the new lock, but puts an old one first";; *) echo BAD;; esac;; esac
     exit
   fi
-  [ $# -gt 0 ] || unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy
   # A tool can have a proxy in its own settings too, such as http.proxy of git. It must come to us and not go there.
-  set -- "$@" env "NO_PROXY=$here" "no_proxy=$here"
+  around=$here   # "catch" gives it to a container
+  [ $# -gt 0 ] || { unset HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy; export NO_PROXY="$here" no_proxy="$here"; }
   listen direct; to=$here:$port
   cd "$d" || exit   # some tools load files from the folder where they run
   case $tool in
@@ -601,7 +601,7 @@ check_tool() ( # TOOL ADDRESS_OF_THIS_COMPUTER PREFIX...
     cargo) set -- "$@" cargo search --index "sparse+https://$to/" x;;
     gh) set -- "$@" env GH_TOKEN=not-a-token gh api "https://$to/";;
     docker) set -- "$@" docker manifest inspect "$to/x:1";;
-    kubectl) set -- "$@" env KUBECONFIG=/dev/null kubectl "--server=https://$to" --token=not-a-token version;;
+    kubectl) set -- "$@" kubectl --kubeconfig=/dev/null "--server=https://$to" --token=not-a-token version;;
     aws) set -- "$@" aws --endpoint-url "https://$to" --region us-east-1 --no-sign-request sts get-caller-identity;;
   esac
   catch "$@"
@@ -1053,7 +1053,7 @@ main() {
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
-  image='' box='' gentle='' proxy='' platform='' csv='' lost='' family=any
+  image='' box='' gentle='' proxy='' around='' platform='' csv='' lost='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in
