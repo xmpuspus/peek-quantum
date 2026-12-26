@@ -22,7 +22,8 @@ at() { docker port "$box-$1" "$2" | head -n 1; }
 # What does OpenSSL see? The older versions do not know the new lock, so they cannot compare.
 case $(openssl version 2>/dev/null) in "OpenSSL 3."[5-9]*|"OpenSSL "[4-9]*) judge=yes;; *) judge=''; echo "This OpenSSL is too old, so it does not compare."; [ -z "${PEEK_NEED_ALL:-}" ] || exit 1;; esac
 seen() { # KIND ADDRESS. "open" needs a sign too: PostgreSQL sends one byte, an "N". For the others, OpenSSL has a sentence. If it fails, it sees nothing
-  openssl s_client -starttls "$1" -connect "$2" </dev/null 2>&1 | sed -n 's/^Negotiated TLS1.3 group: //p; s/^Peer Temp Key: ECDH, prime256v1.*/P-256/p; s/^Peer Temp Key: \([^,]*\).*/\1/p
+  # Without encryption, some versions write "Negotiated TLS1.3 group: <NULL>". That is not a lock.
+  openssl s_client -starttls "$1" -connect "$2" </dev/null 2>&1 | sed -n 's/^Negotiated TLS1.3 group: \([^<]*\)$/\1/p; s/^Peer Temp Key: ECDH, prime256v1.*/P-256/p; s/^Peer Temp Key: \([^,]*\).*/\1/p
     s/^SSL handshake has read 1 bytes.*/open/p; s/^MySQL server does not support SSL.*/open/p; s/^Didn.t find STARTTLS in server response.*/open/p' | head -n 1
 }
 says() { # WANT(WORD LOCK) WHAT KIND HOST:PORT

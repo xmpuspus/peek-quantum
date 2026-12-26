@@ -326,7 +326,7 @@ ask() ( # HOST PORT LOCKS, and on standard input the message that offers these l
     { heard=$(fits "$(talk "$to" "$port" locks_in 02 <"$d/first")" "$3"); echo "$heard $family $to" >"$d/heard.$n"; } &
   done
   wait
-  i=0 worst=unreachable rank=9 six=0 four=0 differ='' where='' at=''
+  i=0 worst=unreachable rank=9 six=0 four=0 differ='' where='' spot=''
   while [ $i -lt $n ]; do
     i=$((i + 1)); { read -r heard family to <"$d/heard.$i"; } 2>/dev/null || heard=other   # this answer is lost, so it cannot be GOOD
     if [ "$heard" = unreachable ]; then   # but if it answered before, it belongs to this name
@@ -336,10 +336,10 @@ ask() ( # HOST PORT LOCKS, and on standard input the message that offers these l
     if [ "$family" = inet6 ]; then six=$((six + 1)); else four=$((four + 1)); fi
     case $heard:$(lock_age "$heard") in open:*) this=1;; *:old) this=2;; *:new) this=4;; *) this=3;; esac
     [ $rank = 9 ] || [ "$heard" = "$worst" ] || differ=yes
-    [ $this -ge $rank ] || worst=$heard rank=$this where=$family at=$to
+    [ $this -ge $rank ] || worst=$heard rank=$this where=$family spot=$to
   done
   case $differ:$rank:$where:$six:$four in
-    :*|yes:4:*) echo "$worst";; yes:?:inet6:1:*) echo "$worst over IPv6";; yes:?:inet:*:1) echo "$worst over IPv4";; *) echo "$worst at $at";;
+    :*|yes:4:*) echo "$worst";; yes:?:inet6:1:*) echo "$worst over IPv6";; yes:?:inet:*:1) echo "$worst over IPv4";; *) echo "$worst at $spot";;
   esac
 )
 split() { over=''; case $answer in *' '*) over=" ${answer#* }" answer=${answer%% *};; esac; }
