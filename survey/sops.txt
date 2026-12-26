@@ -1,0 +1,35 @@
+sops 3.13.3 and age v1.4.0, on 2026-12-25
+
+== Lock two passwords with an old key
+sh peek.sh repo
+  BAD   app.yaml: old lock, X25519
+  BAD: an old lock opens 1 of 1 locked files here.
+
+== Move to a new key: sops updatekeys
+sh peek.sh repo
+  BAD   app.yaml: new lock, but git history has its inner key under X25519
+  BAD: an old lock opens 1 of 1 locked files here.
+
+== Then change both passwords
+sh peek.sh repo
+  BAD   app.yaml: new lock, but git history has its inner key under X25519
+  BAD: an old lock opens 1 of 1 locked files here.
+The old key and the file of today:
+  sops cannot open it
+The old key, the file of today, and the old lock from git history:
+  db_password: made-up-2
+  mail_password: made-up-2
+
+== Run sops rotate, and change both passwords again
+sh peek.sh repo
+  STOP  app.yaml: new lock, but git history has it with X25519
+  STOP: an old lock opens 1 file in git history.
+The old key and the file of today:
+  sops cannot open it
+The old key, the file of today, and the old lock from git history:
+  sops cannot open it
+
+== Give the last commit before the new passwords
+sh peek.sh repo . COMMIT
+  GOOD  app.yaml: new lock, ML-KEM
+  GOOD: the one locked file here has only new locks, since that commit.

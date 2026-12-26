@@ -104,16 +104,20 @@ def groups_in(m):
 
 
 @contextlib.contextmanager
-def serve(answer, port=0, family=socket.AF_INET):
+def serve(answer, port=0, family=socket.AF_INET, host="127.0.0.1"):
     """A server on this computer. "answer" gets each connection."""
-    door = socket.create_server(("::1" if family == socket.AF_INET6 else "127.0.0.1", port), family=family)
+    if family == socket.AF_INET6 and port:
+        # This is the second server for "localhost". If a computer has only ::1, programs can skip IPv6 for a name. Then this is an OSError
+        socket.getaddrinfo("localhost", port, family, flags=socket.AI_ADDRCONFIG)
+    door = socket.create_server(("::1" if family == socket.AF_INET6 else host, port), family=family)
     lines = []
+    over = threading.Event()
 
     def work():
         while True:
-            try:
-                line, _ = door.accept()
-            except OSError:
+            line, _ = door.accept()
+            if over.is_set():
+                line.close()
                 return
             lines.append(line)
             threading.Thread(target=one, args=(line,), daemon=True).start()
@@ -125,13 +129,15 @@ def serve(answer, port=0, family=socket.AF_INET):
         with contextlib.suppress(OSError):
             line.close()
 
-    threading.Thread(target=work, daemon=True).start()
+    worker = threading.Thread(target=work, daemon=True)
+    worker.start()
     try:
         yield f"127.0.0.1:{door.getsockname()[1]}"
     finally:
-        # On Linux, close() alone leaves the door open while a thread waits in accept().
-        with contextlib.suppress(OSError):
-            door.shutdown(socket.SHUT_RDWR)
+        # End the thread before the door closes. If not, it can answer for the next server, because that one can get the same file number.
+        over.set()
+        socket.create_connection(door.getsockname()[:2], timeout=5).close()
+        worker.join()
         door.close()
         for line in lines:
             with contextlib.suppress(OSError):

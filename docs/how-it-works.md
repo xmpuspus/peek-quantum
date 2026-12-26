@@ -51,7 +51,7 @@ A test program would not tell you much, because your program has its own library
 
 The server cannot see a difference, so it picks what it would pick for your program.
 
-A server name often has an IPv6 and an IPv4 address, and they can lead to different computers. The script connects to both, if Perl is there. If one of them picks an old lock, the answer is BAD, and it shows which address that was.
+A server name can have several addresses, and they can lead to different computers. If Perl is there, the script connects to each address, at most 16. If one of them picks an old lock, the answer is BAD, and it shows which address that was. An address that does not answer does not count.
 
 After a BAD, the script sends the server one more message that offers only new locks. The result shows which side has to change.
 
@@ -85,6 +85,31 @@ If the server refuses all of them, the reason is not clear, so the answer is STO
 **Why the length matters.** Most programs send a key for the new lock in their first message, and that key has 1,216 bytes. The message is then too long for one network packet, and some network devices drop it. [Cloudflare measured this](https://blog.cloudflare.com/pq-2025/) for 0.05% of the connections to its customers' servers. A check with a short message does not notice that.
 
 The key in our message has the right size and form, but nobody can use it. We hang up after the first answer, so it does not need to work.
+
+## Databases start with a few plain words
+
+A web server starts with TLS at once. Databases and some mail servers do not. They first exchange a few plain words, and TLS starts after that. So a normal check fails there, or it checks the wrong server.
+
+If the address has one of these kinds, the script sends the plain words first:
+
+| Address | Usual port | What the script sends | The answer of a server that does not encrypt |
+|---|---|---|---|
+| `postgres://` | 5432 | Eight bytes that ask for encryption | `N` |
+| `mysql://` | 3306 | After the greeting, 36 bytes that ask for encryption | A greeting where the bit for encryption is off |
+| `smtp://` | 587 | `EHLO`, then `STARTTLS` | A list without `STARTTLS` |
+| `imap://` | 143 | `CAPABILITY`, then `STARTTLS` | A list without `STARTTLS`, and no to `STARTTLS` |
+
+After that, the check is the same as for a web server. The script does not log in, and it does not send the user or the password of the address.
+
+The forms that apps use work too, such as `postgresql+asyncpg://` and `jdbc:mysql://`. For a kind that the script does not know, the answer is STOP. For a server that starts with TLS, give only its name and its port.
+
+**The address can say more than the server.** With `sslmode=disable` in it, an app does not use TLS, also if the server can. Then the answer is BAD. These settings give STOP:
+
+- **`sslmode=allow`**: an app first tries without encryption.
+- **`ssl=false` for PostgreSQL**: the drivers for Java and Node.js still encrypt if the server can. Other ones do not.
+- **`gssencmode=require`, or `gssencmode=prefer` with `sslmode=disable`**: PostgreSQL can encrypt with Kerberos, and the script checks only TLS. Without these settings, it takes for granted that you do not use Kerberos.
+- **One that says yes and one that says no**: apps do not agree on which one counts.
+- **Another server**: the settings can have the name of a second one.
 
 ## SSH works in the same way
 

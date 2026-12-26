@@ -57,6 +57,7 @@ The other 31 accept the new lock. [All answers are here](servers.txt).
 - Two runs gave the same answers, and OpenSSL 4.1 agrees for each of the nine.
 - A large service has many computers. Yours can reach another one and get another answer.
 - An old lock does not mean that a server is unsafe today. It means that a recording can be opened later.
+- The file has the words of version 0.3.1, such as "only an old lock, X25519". That server can have more old locks. Newer versions say "only old locks, such as X25519".
 
 You can do it again in less than a minute:
 
@@ -78,4 +79,22 @@ On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean c
 
 ```sh
 sh survey/agents.sh
+```
+
+## An old key opens a password that you change after `sops updatekeys`
+
+On 25 December 2026, we made a small repo with sops 3.13.3 and age 1.4.0. We made up the passwords and the keys. [The result is here](sops.txt), and [this page](../docs/repo.md) explains it.
+
+1. We locked two passwords with an old key.
+2. We moved the file to a new key with `sops updatekeys`, and then we changed both passwords.
+3. We gave the old key the file of today. SOPS could not open it.
+4. We put the old lock from git history into that file. Then the old key opened both new passwords.
+5. We ran `sops rotate` and changed the passwords again. After that, step 4 did not work any more.
+
+This shows what a person with the old key can do. A person without it must first undo the old lock, and that needs a large quantum computer.
+
+It needs git, sops and age, and it takes a few seconds:
+
+```sh
+sh survey/sops.sh
 ```

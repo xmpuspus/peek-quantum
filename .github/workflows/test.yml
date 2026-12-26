@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
       - run: shellcheck -s sh peek.sh mcp/*.sh tests/*.sh survey/*.sh
 
-  # Small systems without Python. Each one has another kind of nc, and only Debian has Perl.
+  # Small systems without Python. Each one has another kind of nc, and only Debian has Perl and git.
   small:
     name: small (${{ matrix.image }})
     strategy:
@@ -50,7 +50,7 @@ jobs:
           - image: alpine
             get: "true"
           - image: debian:stable-slim
-            get: apt-get update -qq && apt-get install -qqy netcat-traditional
+            get: apt-get update -qq && apt-get install -qqy --no-install-recommends netcat-traditional git
           - image: ubuntu:latest
             get: apt-get update -qq && apt-get install -qqy netcat-openbsd && rm /usr/bin/perl
           - image: fedora
@@ -65,6 +65,18 @@ jobs:
         with:
           persist-credentials: false
       - run: docker run --rm -v "$PWD:/repo:ro" "$IMAGE" sh -c "$GET && sh /repo/tests/small.sh"
+
+  # Real databases and mail servers, in containers.
+  databases:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PEEK_NEED_ALL: 1   # OpenSSL must look at each server too
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tests/databases.sh
 
   # The GitHub Action itself, on real images. One must pass, and one must fail.
   action:

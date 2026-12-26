@@ -3,13 +3,13 @@
   "name": "io.github.xmpuspus/peek-quantum",
   "title": "peek-quantum",
   "description": "Find servers, SSH and tools without post-quantum key exchange. Runs on your own computer.",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "websiteUrl": "https://github.com/xmpuspus/peek-quantum",
   "repository": { "url": "https://github.com/xmpuspus/peek-quantum", "source": "github" },
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/xmpuspus/peek-quantum/releases/download/v0.3.1/peek-quantum.mcpb",
+      "identifier": "https://github.com/xmpuspus/peek-quantum/releases/download/v0.4.0/peek-quantum.mcpb",
       "fileSha256": "the job in .github/workflows/registry.yml writes this",
       "transport": { "type": "stdio" }
     }

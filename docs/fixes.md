@@ -12,6 +12,8 @@ Find the part that the answer blames, and change it. Then run the same check aga
 | `git`, `curl`, `python3` or `ruby` on a Mac | [macOS has its own old library](#macos-has-its-own-old-library) |
 | `node` or `go` | [Node.js and Go need a newer version](#nodejs-and-go-need-a-newer-version) |
 | Your server | [nginx](#nginx-needs-openssl-35), [cloud](#a-cloud-load-balancer-has-its-own-setting) or [SSH](#an-ssh-server-needs-a-newer-openssh) |
+| Your database | [PostgreSQL needs one line, and MySQL needs version 26.7](#postgresql-needs-one-line-and-mysql-needs-version-267) |
+| A locked file in git | [A new key, then `sops rotate`, then new passwords](repo.md#repair-it-in-this-order-new-key-sops-rotate-new-passwords) |
 | Somebody else's server | [Only its owner can change it](#only-the-owner-can-change-a-server) |
 
 ## Debian 12 has an old OpenSSL
@@ -148,6 +150,43 @@ We tried this with the official images, and [this script](../survey/nginx.sh) do
 | `nginx:stable-bookworm` | BAD | BAD | Its OpenSSL 3.0 does not know the new lock |
 
 The nginx team explains it [in their blog](https://blog.nginx.org/blog/pqc-nginx).
+
+## PostgreSQL needs one line, and MySQL needs version 26.7
+
+With OpenSSL 3.5, PostgreSQL 18 and 19 can use the new lock, but their default list leaves it out. Put this line into `postgresql.conf`, and reload the server:
+
+```
+ssl_groups = 'X25519MLKEM768:X25519:prime256v1'
+```
+
+**Check the version of OpenSSL first.** Run `openssl version` on the server. With an older one, the reload keeps the old settings, and the server cannot start again with that line. We saw this with `postgres:18-bookworm`, which has OpenSSL 3.0.
+
+PostgreSQL 16 and 17 do not know this setting, and we did not find another one that works.
+
+MySQL 26.7 has the new lock and does not need a setting. Version 9.7 does not have it. MariaDB uses the OpenSSL library of the system, so it needs OpenSSL 3.5.
+
+We tried these official images on 25 December 2026:
+
+| Image | As it comes |
+|---|---|
+| `postgres:16`, `17`, `18` and `19` | It does not encrypt until you give it a certificate. With one, it has only old locks |
+| `postgres:18` and `19`, with a certificate and the line above | GOOD |
+| `postgres:18-bookworm`, with a certificate and the line above | It does not start, because the image has OpenSSL 3.0 |
+| `mysql:8.0`, `8.4` and `9.7` | Only old locks |
+| `mysql:26.7` and `26.10` | GOOD |
+| `mariadb:10.6` and `10.11` | It does not encrypt |
+| `mariadb:11.4`, `11.8` and `12.3` | Only old locks, because the image has OpenSSL 3.0 |
+| `mariadb:13.1` | GOOD. The image has OpenSSL 3.5 |
+
+[This script](../tests/databases.sh) tries the main ones again.
+
+**A GOOD server is only one half.** The app must offer the new lock too. Some apps connect without encryption until you change their settings. In PostgreSQL, the table `pg_stat_ssl` shows which connections use encryption. It does not show the lock.
+
+For a database of a cloud provider, look for `ssl_groups` in its settings. We did not test one.
+
+## Mail servers have the new lock with OpenSSL 3.5
+
+On 25 December 2026, Postfix 3.11.8 and Dovecot 2.4.5 from Alpine Linux got GOOD without a setting for the lock. Both use the OpenSSL library of the system. In Postfix, an old `tls_eecdh_auto_curves` line can turn the new lock off.
 
 ## A cloud load balancer has its own setting
 

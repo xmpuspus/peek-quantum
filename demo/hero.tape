@@ -1,7 +1,6 @@
 # The main demo: four servers that developers use.
 Output tmp/hero.mp4
 Source demo/look.tape
-Set Width 1130
 Set Height 600
 
 Hide

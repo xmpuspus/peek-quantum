@@ -21,18 +21,21 @@ my $new = "2026-07-28";                                       # this one does no
 my %me = (name => "peek-quantum", title => "peek-quantum", version => $version);
 
 my $limits = "This answer is only about recordings: can somebody record the connection now and open it later with a quantum computer? "
-  . "GOOD does not mean that the service is safe from hackers. BAD does not mean that it is unsafe today. STOP means unknown. "
+  . "GOOD does not mean that the service is safe from hackers. BAD with an old lock does not mean that it is unsafe today. "
+  . "BAD without a lock does: anybody on the way can read it now. STOP means unknown. "
   . "Not checked: the certificate, passwords, stored data and HTTP/3.";
 my $here_only = "These are the tools that this app can find. Your terminal can use other ones.";
-my $host = {type => "string", description => "A host name, with a port if it is not the usual one. Example: example.com:8443"};
+my $host = {type => "string", description => "A host name, with a port if it is not the usual one. Example: example.com:8443. "
+  . "For a database or a mail server, put its kind in front: postgres, mysql, smtp or imap. Example: postgres://db.example.com:5432. "
+  . "Never give a user, a password or anything that comes after the port."};
 my %local = (readOnlyHint => JSON::PP::true, destructiveHint => JSON::PP::false, openWorldHint => JSON::PP::false);
 my %online = (%local, openWorldHint => JSON::PP::true);
 my @tools = (
   {
     name => "check_servers",
-    title => "Check HTTPS servers for post-quantum key exchange",
+    title => "Check web, database and mail servers for post-quantum key exchange",
     description => "Tests if each server accepts post-quantum key exchange (ML-KEM) over TLS, from this computer. "
-      . "It sends up to three first messages to each address of a server and hangs up. It does not judge the security of the service.",
+      . "It does not log in. For a database, the answer is about the server, and the app can still use something older. It sends up to three first messages to each address of a server and hangs up. It does not judge the security of the service.",
     inputSchema => {type => "object", properties => {servers => {type => "array", items => $host, minItems => 1, maxItems => 16}},
       required => ["servers"], additionalProperties => JSON::PP::false},
     annotations => \%online,
@@ -70,6 +73,9 @@ sub peek {
 
 # A host name, an address, or [::1], and a port. Refuse the rest, because "-o" would be an option of ssh.
 sub is_host { my ($word) = @_; defined $word && !ref $word && $word =~ /\A(?:[A-Za-z0-9_](?:[A-Za-z0-9._-]{0,252})|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?\z/ }
+# The same with its kind in front, such as postgres://db.example.com. We refuse an address with a user or a password. Other programs
+# on this computer could see it while the script runs.
+sub is_server { my ($word) = @_; defined $word && !ref $word && $word =~ m{\A(?:[A-Za-z][A-Za-z0-9+.:-]{0,40}://)?([^/]*)\z} && is_host($1) }
 
 sub call {
   my ($name, $in) = @_;
@@ -78,7 +84,10 @@ sub call {
   if ($name eq "check_servers") {
     my $list = ref $in->{servers} eq "ARRAY" ? $in->{servers} : [];
     return ("Give me 1 to 16 host names in \"servers\".", undef) if !@$list || @$list > 16;
-    for (@$list) { return ("One of the servers is not a host name. Write it like example.com or example.com:8443.", undef) if !is_host($_) }
+    for (@$list) {
+      return ("One of the servers is not a host name. Write it like example.com, example.com:8443 or postgres://db.example.com:5432. "
+        . "Leave out the user, the password and all that comes after the port.", undef) if !is_server($_);
+    }
     @words = ("server", @$list);
   } elsif ($name eq "check_ssh") {
     return ("Give me one host name in \"server\", such as github.com.", undef) if !is_host($in->{server}) || $in->{server} =~ /:/;

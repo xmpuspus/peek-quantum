@@ -9,14 +9,15 @@ servers=
 # shellcheck disable=SC2154
 trap 'for s in $servers; do kill "$s" 2>/dev/null; done; rm -rf "$work"' EXIT
 export PEEK_WAIT=3
-failed=0
+failed=0 end='
+'
 
 says() { # the word we want, what we try, then the arguments of peek.sh
   want=$1 what=$2; shift 2
   answer=$(sh "$peek" "$@" 2>&1); code=$?
   case $want in GOOD) right=0;; BAD) right=1;; STOP) right=2;; esac
   case $code:$answer in
-    "$right:$want: "*) echo "ok      $want  $what";;
+    "$right:$want: "*|"$right:The locked files in"*"$end$want: "*) echo "ok      $want  $what";;
     *) echo "FAILED  $want  $what: exit $code, $answer"; failed=1;;
   esac
 }
@@ -56,5 +57,16 @@ if command -v wget >/dev/null; then
     GOOD:*|BAD:*) echo "ok      wget connects";;
     *) echo "FAILED  wget does not reach the script"; failed=1;;
   esac
+fi
+
+# A repo with a new key and the old inner key, one with a new inner key, and one that never had an old lock.
+if command -v git >/dev/null && command -v perl >/dev/null; then
+  for story in BAD:updatekeys STOP:rotated GOOD:new; do
+    git -c init.defaultBranch=main clone -q --single-branch -b "${story#*:}" "$samples/locked.bundle" "${story#*:}" || {
+      echo "FAILED  git cannot get the story \"${story#*:}\""; failed=1; continue; }   # without it, the answer is STOP too
+    says "${story%:*}" "repo with the story \"${story#*:}\"" repo "${story#*:}"
+  done
+else
+  says STOP "repo without git or Perl" repo .
 fi
 exit $failed

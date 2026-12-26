@@ -4,19 +4,23 @@
 #
 #   sh peek.sh                   the tools on this computer
 #   sh peek.sh server HOST...    one or more servers
+#   sh peek.sh server postgres://HOST
+#                                a database (or mysql, smtp, imap)
 #   sh peek.sh run COMMAND...    the first connection of a command
 #   sh peek.sh all COMMAND...    a whole command, to its end
 #   sh peek.sh image IMAGE [COMMAND...]
 #                                a container image
 #   sh peek.sh fix DOCKERFILE    try newer images, show the change
 #   sh peek.sh ssh HOST          your SSH settings
+#   sh peek.sh repo [DIR [COMMIT]]
+#                                the locked files in a git repo
 #   sh peek.sh list FILE         one check on each line
 #   sh peek.sh csv FILE          the same, for a spreadsheet
 #
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.3.1, MIT License
+# Version 0.4.0, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -32,7 +36,9 @@ can open it later."
 
 paint() { if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;%sm%s\033[0m' "$1" "$2"; else printf %s "$2"; fi; }
 word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 35 STOP;; esac; }
-tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '%s\n' "$line" | sed 's/^/  /'; done; } | tr -cd '\012\040-\176'; }   # without control codes
+tell() { word "$1"; shift; { printf ': %s\n' "$1"; shift; for line; do printf '%s\n' "$line" | sed 's/^/  /'; done; } | no_password | tr -cd '\012\040-\176'; }   # without control codes
+# Our own words can repeat what somebody typed. That can be an address such as https://me:password@example.com, or a setting such as password=1234
+no_password() { sed -e 's|://[^ ]*:[^ ]*@|://...@|g' -e 's|://[^ /?#]*@|://...@|g' -e 's/\([Pp][Aa][Ss][Ss][Ww][A-Za-z]*=\).*/\1.../'; }
 s() { [ "$1" != 1 ] || echo s; }   # 1 server uses, 2 servers use
 # We work in the locale C. The command of the user gets its own one back. Perl does that itself, because it would warn about an odd one.
 own_locale() { if [ "$PEEK_LOCALE" = none ]; then unset LC_ALL; else LC_ALL=$PEEK_LOCALE; fi; unset PEEK_LOCALE; }
@@ -40,7 +46,35 @@ own_locale() { if [ "$PEEK_LOCALE" = none ]; then unset LC_ALL; else LC_ALL=$PEE
 own_locale='my $own = delete $ENV{PEEK_LOCALE}; if ($own eq "none") { delete $ENV{LC_ALL} } else { $ENV{LC_ALL} = $own }'
 # Text from a file of somebody else, without the codes that control a terminal.
 plain() { awk '{ gsub(/[\001-\010\013-\037\177]|\302[\200-\237]/, ""); print }'; }
-first_line() { awk 'NR == 1 { print substr($0, 1, 200) }'; }
+# The first line that another program printed. It can hold a password or a token in many forms, so show less: only the server of an address,
+# and not what comes after a word such as "password" or "token". Do this first and cut the line after that, or a half password can stay.
+first_line() { awk '
+  function dsn(t) { if (match(t, /[^ ]*:[^ ].*@/)) t = substr(t, 1, RSTART - 1) "...@" substr(t, RSTART + RLENGTH); return t }   # me:password@tcp(db)
+  NR == 1 { out = ""                                                         # with a line of 1 MB, some versions of awk would need hours
+    rest = substr($0, 1, 2000) (length($0) > 2000 ? "@@" : "")               # the part that we leave out can have an "@"
+    gsub(/[\011-\015]/, " ", rest); gsub(/\\\//, "/", rest)                  # in JSON, an address can be https:\/\/example.com
+    word = "(pass(word|wd|phrase|code)?|pwd|secret|token|credential|api[ _-]?key|access[ _-]?key|private[ _-]?key|authorization|signature|cookie)"
+    # A password or a cookie can have an "@" too, and then the next steps would take its name away and not its value.
+    if (match(tolower(rest), "(^|[ \"\047,;{(])[a-z0-9_.-]*" word "[a-z0-9_-]*[\"\047]? *[:=]")) rest = substr(rest, 1, RSTART + RLENGTH - 1) "..."
+    while (i = index(rest, "://")) {
+      name = substr(rest, 1, i - 1); sub(/.* /, "", name)                    # in me:a://b@tcp(db), the "://" is a part of the password
+      if (rest ~ /@/ && name !~ /jdbc:[A-Za-z0-9]*$/ && match(name, /:[^"\047]/)) { out = out substr(rest, 1, i - 1 - length(name) + RSTART); rest = "..."; break }
+      out = out dsn(substr(rest, 1, i - 1)) "://"; rest = substr(rest, i + 3)
+      # In me:password@example.com, the server comes after the "@". But a password can have a second "@", and also a "/", a "?" or a space.
+      # Then nobody can tell where the password ends, so leave out the rest of the line.
+      if (rest ~ /@/) { if (rest !~ /^[^@\/?# ]*@[^@]*$/) { rest = "..."; break }; sub(/^[^@]*@/, "", rest); out = out "...@" }
+      match(rest, /^[A-Za-z0-9._-]*(:[0-9]+)?/); name = substr(rest, 1, RLENGTH)
+      after = substr(rest, RLENGTH + 1); sub(/ .*/, "", after); rest = substr(rest, length(name after) + 1)
+      # Without an "@", this can be a part of a password. After a "?" too. It can have a space, so leave out the rest of the line here as well.
+      if (name == "" || after !~ /^(\/.*|[?#].*|[]"\047),;>]*:?)$/ || after ~ /[?#]/) { out = out (after ~ /^[\/?#]/ ? name "/" : ""); rest = "..."; break }
+      out = out name (after ~ /^\/./ ? "/..." : after)
+    }
+    out = out dsn(rest); low = tolower(out)
+    if (match(low, word "([^=:]*[=:]| [^ ]*[0-9_\"\047])")) { at = RSTART; match(substr(low, at), "^" word "[\"\047]?[=:]?"); out = substr(out, 1, at + RLENGTH - 1) "..." }
+    low = tolower(out)
+    if (match(low,/key["\047 ]*=|(^|[^a-z])(key|auth)["\047 ]*:|auth[a-z_-]*=|sig=|[?&][^ =]*%[4-7][^ =]*=|bearer |-u |-[a-z-]*(user|pass|token|secret|key)[a-z-]*[ =]/)) out = substr(out, 1, RSTART + RLENGTH - 1) "..."
+    print substr(out, 1, 200) }'; }
+typed() { printf '%s\n' "$1" | first_line; }   # a word of the user that can hold a password
 good() { tell GOOD "$@"; exit 0; }
 bad() { tell BAD "$@"; exit 1; }
 cannot() { tell STOP "$@"; exit 2; }
@@ -177,8 +211,30 @@ end_group() { # NAME
 # Perl comes with macOS, Debian and Ubuntu. Small systems such as Alpine have nc.
 # shellcheck disable=SC2016
 wire='
-  my ($script, $limit, $how, $host, $port, $mark, $family) = @ARGV; my $line; $SIG{PIPE} = "IGNORE"; alarm $limit;
+  my ($script, $limit, $how, $host, $port, $mark, $family, $start) = @ARGV; my $line; $SIG{PIPE} = "IGNORE"; alarm $limit;
   $SIG{INT} = sub { kill TERM => $script; exit };   # the sh of macOS misses a Control-C now and then
+  # A database or a mail server wants a few plain words before TLS starts. Each part of this list says them for one kind of server.
+  # It gives 0 only if the server says that it does not encrypt. After each other answer that we do not expect, it ends.
+  my $say = sub { syswrite $line, $_[0] };
+  my $get = sub { my $got = ""; while (length $got < $_[0]) { sysread $line, $got, $_[0] - length $got, length $got or exit 1 } $got };
+  my $read = sub { my $got = ""; while ($got !~ $_[0]) { length $got < 9999 or exit 1; $got .= $get->(1) } $got };
+  my %start = (
+    postgres => sub { $say->(pack "NN", 8, 80877103); my $word = $get->(1); $word =~ /[SN]/ or exit 1; $word eq "S" },
+    mysql => sub {
+      my $size = unpack "V", $get->(3) . "\0"; $size < 9999 or exit 1; $get->(1);
+      my ($can) = $get->($size) =~ /^\n[^\0]+\0.{13}(..)/s or exit 1;            # its first message has a list of what it can do
+      unpack("v", $can) & 0x800 or return 0;
+      $say->(pack "VVVCx23", 32 | 1 << 24, 0x8a00, 1 << 24, 45); 1 },
+    smtp => sub {
+      my $end = qr/^\d{3}(?: .*)?\r?\n/m;                                        # the last line of an answer does not have a "-"
+      $read->($end) =~ /^220/ or exit 1; $say->("EHLO peek.invalid\r\n");
+      my $can = $read->($end); $can =~ /^(?!250)/m and exit 1; $can =~ /^250[ -]STARTTLS\s*$/mi or return 0;
+      $say->("STARTTLS\r\n"); $read->($end) =~ /^220/ or exit 1; 1 },
+    imap => sub {
+      my $can = $read->(qr/\n/); $can =~ /^\* OK/i or exit 1;                    # the greeting can already have the list
+      $say->("a CAPABILITY\r\n"); $can .= $read->(qr/^a .*\n/m); $say->("b STARTTLS\r\n"); my $word = $read->(qr/^b .*\n/m);
+      return 1 if $word =~ /^b OK/mi;
+      $can !~ /STARTTLS/i && ($can =~ /^a OK/mi || $word =~ /^b BAD/mi) ? 0 : exit 1 });   # a "NO" can be about this moment only
   if ($how eq "listen") {
     my $door = IO::Socket::IP->new(LocalHost => "127.0.0.1", LocalPort => 0, Listen => 1) or exit 1;
     open my $file, ">", "$host.new"; print $file $door->sockport; close $file; rename "$host.new", $host;
@@ -189,8 +245,9 @@ wire='
     # Most programs try IPv6 first, and they do not wait long for it.
     $line = IO::Socket::IP->new(@to, Family => AF_INET6, Timeout => 1) if $family ne "inet";
     $line ||= IO::Socket::IP->new(@to, Family => AF_INET, Timeout => 4) if $family ne "inet6";
-    $line or exit 1;
+    if (!$line) { open my $file, ">", "$mark.no"; close $file; exit 1 }
     open my $file, ">", $mark; close $file;
+    if ($start && !$start{$start}->()) { open my $file, ">", "$mark.open"; close $file; exit }
   }
   my $both = IO::Select->new($line, *STDIN);
   while (my @ready = $both->can_read) {
@@ -199,8 +256,9 @@ wire='
       else { syswrite $from == $line ? *STDOUT : $line, $bytes }
     }
   }'
-connect() { # NAME HOST PORT. It makes the file NAME.up when the server is there
-  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $$ $((wait * 3 + 10)) connect "$2" "$3" "$1.up" "$family"
+# It makes the file NAME.up when the server is there, NAME.up.open if that server does not encrypt, and NAME.up.no if nobody is there.
+connect() { # NAME HOST PORT
+  if [ "$has_perl" ]; then keep "$1" perl -MSocket -MIO::Socket::IP -MIO::Select -e "$wire" $$ $((wait * 3 + 10)) connect "$2" "$3" "$1.up" "$family" "$start"
   else keep "$1" nc -w 5 "$2" "$3"; fi
 }
 await() { # NAME FILE_FOR_THE_PORT
@@ -217,12 +275,17 @@ await() { # NAME FILE_FOR_THE_PORT
   case $(nc -h 2>&1) in *BusyBox*|*"[v1."*) keep "$1" nc -l -s 127.0.0.1 -p "$port";; *) keep "$1" nc -l 127.0.0.1 "$port";; esac
 }
 
-# Send standard input to a server. Read until READER understands the answer, or print "unreachable".
+# Send standard input to a server. Read until READER understands the answer. Other results: "unreachable", and "open" for a database
+# or a mail server that does not encrypt.
 talk() ( # HOST PORT READER...
   ulimit -f 128   # a first answer is small, so nobody can fill the disk
-  folder; cat >"$d/message"; mkfifo "$d/in"; host=$1 port=$2; shift 2
-  { helper "$d/caller" && connect "$d/line" "$host" "$port" <"$d/in" >"$d/answer"; : >"$d/caller.end"; } 2>/dev/null &
-  exec 3>"$d/in"; cat "$d/message" >&3 2>/dev/null
+  folder; cat >"$d/message"; : >"$d/answer"; host=$1 port=$2 in=$d/message; shift 2
+  # At the end of its input, nc can hang up. So it gets a pipe that stays open. Perl does not need one, and the sh of macOS cannot always open one:
+  # if a helper ends at that moment, it gives up with "Interrupted system call", and then the other side waits without an end.
+  [ "$has_perl" ] || { in=$d/in; mkfifo "$in"; }
+  { helper "$d/caller" && connect "$d/line" "$host" "$port" >"$d/answer" <"$in"; : >"$d/caller.end"; } 2>/dev/null &
+  exec 2>/dev/null
+  [ "$has_perl" ] || { exec 3>"$in" || exit; cat "$d/message" >&3; }
   i=0
   while [ $i -lt "${wait}0" ]; do
     if [ -e "$d/line.end" ]; then i=${wait}0; fi
@@ -230,36 +293,69 @@ talk() ( # HOST PORT READER...
     sleep 0.1; i=$((i + 1))
   done
   if [ ! -s "$d/answer" ]; then
-    if [ "$has_perl" ]; then [ -e "$d/line.up" ] || heard=unreachable; else [ ! -e "$d/line.end" ] || heard=unreachable; fi
+    # If Perl did not start, or started too late, we do not know if somebody is there. So it must say that itself.
+    if [ -e "$d/line.up.no" ] || { [ -z "$has_perl" ] && [ -e "$d/line.end" ]; }; then heard=unreachable; fi
+    [ ! -e "$d/line.up.open" ] || heard=open
   fi
   quit "$d/line"; printf '%s\n' "$heard"
 )
 
-# Send a TLS message to the IPv6 and to the IPv4 address of a server. They can have different locks, and a program can use
-# either one. So print the worse answer. If the two differ, say which address it was, for example "001d IPv4".
-ask() ( # HOST PORT, and the message on standard input
+# Print each address of a name on its own line. IPv6 comes first, because most programs try that first.
+# shellcheck disable=SC2016
+addresses_of() { # HOST PORT
+  perl -MSocket=:DEFAULT,:addrinfo -e '
+    my ($host, $port, $limit) = @ARGV; my %seen; alarm $limit;
+    # Skip IPv6 if this computer does not use it. But the address itself can be IPv6, and "localhost" has ::1 also without a network.
+    my $flags = $host =~ /:|(^|\.)localhost$/i ? 0 : eval { AI_ADDRCONFIG() } || 0;
+    my (undef, @found) = getaddrinfo($host, $port, { socktype => SOCK_STREAM, flags => $flags });
+    my @all = map { (getnameinfo($_->{addr}, NI_NUMERICHOST, NIx_NOSERV))[1] // () } @found;
+    print "$_\n" for grep { !$seen{$_}++ } (grep { /:/ } @all), grep { !/:/ } @all' -- "$1" "$2" "$wait"
+} 2>/dev/null   # if the alarm ends Perl, the shell writes about that too
+
+# A server can pick only a lock from the message that it got. If it says another one, do not trust its answer.
+fits() { case " $2 tls1.2 refused unfinished none open unreachable " in *" $1 "*) echo "$1";; *) echo other;; esac; }   # ANSWER LOCKS
+
+# Send a TLS message to each address of a server. They can have different locks, and a program can use any of them.
+# So print the worst answer. If they differ, say which address it was, for example "001d over IPv4" or "001d at 10.0.0.2".
+ask() ( # HOST PORT LOCKS, and on standard input the message that offers these locks
   folder; cat >"$d/first"
-  [ "$has_perl" ] || { talk "$1" "$2" locks_in 02 <"$d/first"; exit; }
-  six=unreachable four=unreachable
-  case $1 in *[!0-9.]*) family=inet6; six=$(talk "$1" "$2" locks_in 02 <"$d/first");; esac   # not for 10.0.0.1
-  case $1 in *:*) ;; *) family=inet; four=$(talk "$1" "$2" locks_in 02 <"$d/first");; esac   # not for ::1
-  case $six:$four in "$four:$six"|unreachable:*) echo "$four"; exit;; *:unreachable) echo "$six"; exit;; esac
-  case $(lock_age "$six"):$(lock_age "$four") in new:new) echo "$six";; new:*|*:old) echo "$four IPv4";; *) echo "$six IPv6";; esac
+  [ "$has_perl" ] || { fits "$(talk "$1" "$2" locks_in 02 <"$d/first")" "$3"; exit; }
+  n=0 port=$2
+  for to in ${addresses:-$(addresses_of "$1" "$port" | head -n 16)}; do
+    n=$((n + 1)); case $to in *:*) family=inet6;; *) family=inet;; esac
+    { heard=$(fits "$(talk "$to" "$port" locks_in 02 <"$d/first")" "$3"); echo "$heard $family $to" >"$d/heard.$n"; } &
+  done
+  wait
+  i=0 worst=unreachable rank=9 six=0 four=0 differ='' where='' at=''
+  while [ $i -lt $n ]; do
+    i=$((i + 1)); { read -r heard family to <"$d/heard.$i"; } 2>/dev/null || heard=other   # this answer is lost, so it cannot be GOOD
+    if [ "$heard" = unreachable ]; then   # but if it answered before, it belongs to this name
+      if [ -n "$reached" ] && grep -qxF -e "$to" "$reached"; then heard=other; else continue; fi
+    fi
+    [ -z "$reached" ] || echo "$to" >>"$reached"
+    if [ "$family" = inet6 ]; then six=$((six + 1)); else four=$((four + 1)); fi
+    case $heard:$(lock_age "$heard") in open:*) this=1;; *:old) this=2;; *:new) this=4;; *) this=3;; esac
+    [ $rank = 9 ] || [ "$heard" = "$worst" ] || differ=yes
+    [ $this -ge $rank ] || worst=$heard rank=$this where=$family at=$to
+  done
+  case $differ:$rank:$where:$six:$four in
+    :*|yes:4:*) echo "$worst";; yes:?:inet6:1:*) echo "$worst over IPv6";; yes:?:inet:*:1) echo "$worst over IPv4";; *) echo "$worst at $at";;
+  esac
 )
-split() { over=''; case $answer in *' '*) over=" over ${answer#* }" answer=${answer%% *};; esac; }
+split() { over=''; case $answer in *' '*) over=" ${answer#* }" answer=${answer%% *};; esac; }
 
 # Write our own first message. It offers only new locks, or the common ones of both kinds.
 size() { printf "%0$1x" $((${#2} / 2)); }
-greeting() { # HOST full|new|both. "full" also has a key for the new lock, as most programs send it. Only its size is real
+greeting() { # HOST full|new|both LOCKS. "full" also has a key for the new lock, as most programs send it. Only its size is real
   case $1 in
     *:*) n='';;
     *[!0-9.]*) n=$(printf %s "$1" | hex); n=00$(size 4 "$n")$n; n=$(size 4 "$n")$n; n=0000$(size 4 "$n")$n;;
     *) n='';;   # a plain address such as 10.0.0.1 has no name to send
   esac
   share=003300020000; [ "$2" != full ] || share=003304c604c411ec04c0$(printf %02304d 0)$(hex -N64 /dev/urandom)
-  if [ "$2" != both ]; then ciphers=130113021303 list=11ec11eb11ed020102000202 versions=0304
-  else ciphers=130113021303c02bc02fc02cc030cca9cca8009c002f list=11ec001d001700180019001e versions=03040303; fi
-  list=$(size 4 "$list")$list versions=$(size 2 "$versions")$versions
+  if [ "$2" != both ]; then ciphers=130113021303 versions=0304
+  else ciphers=130113021303c02bc02fc02cc030cca9cca8009c002f versions=03040303; fi
+  list=$(printf %s "$3" | tr -d ' '); list=$(size 4 "$list")$list versions=$(size 2 "$versions")$versions
   n=${n}000a$(size 4 "$list")${list}000b00020100
   signatures=040308040401050308050501080606010603080708080904090509060203; signatures=$(size 4 "$signatures")$signatures
   n=${n}000d$(size 4 "$signatures")$signatures
@@ -272,8 +368,8 @@ greeting() { # HOST full|new|both. "full" also has a key for the new lock, as mo
     for (i = 1; i < length(h); i += 2) printf "%s", o[substr(h, i, 2)] }')"
 }
 answer_to() { # HOST PORT full|new|both. The result is in "answer" and "over"
-  answer=$(greeting "$1" "$3" | ask "$1" "$2"); split
-  case $3:$answer in *:11e[!bcd]|*:11f0|both:11e[!c]|both:020*) answer=other;; esac   # we did not offer these
+  sent="11ec 11eb 11ed 0201 0200 0202"; [ "$3" != both ] || sent="11ec 001d 0017 0018 0019 001e"
+  answer=$(greeting "$1" "$3" "$sent" 2>/dev/null | ask "$1" "$2" "$sent"); split
 }
 
 # Listen on this computer for one program. As a proxy, first read which server it wants, and say yes.
@@ -326,25 +422,146 @@ catch() { # COMMAND...
 
 # Split https://example.com:8443/page into a host and a port.
 address() { # ADDRESS DEFAULT_PORT
-  host=${1#*://}; host=${host%%/*}; host=${host##*@} port=$2
-  case $host in \[*[!0-9A-Fa-f:.]*\]*) ;; \[*\]|\[*\]:[0-9]*)   # an IPv6 address, such as [::1]:443
+  host=${1#*://}; host=${host%%[/?#]*}; host=${host##*@} port=$2
+  case $host in \[\]*|\[*[!0-9A-Fa-f:.]*\]*) ;; \[*\]|\[*\]:[0-9]*)   # an IPv6 address, such as [::1]:443
     port=${host##*\]}; port=${port#:}; port=${port:-$2} host=${host#\[}; host=${host%%\]*}
-    case $port in *[!0-9]*) ;; *) return;; esac;;
+    case $port in *[!0-9]*) host='';; *) real_port "$1"; return;; esac;;
   esac
   case $host in *:*) port=${host##*:} host=${host%:*};; esac
-  case $host:$port in :*|*[!A-Za-z0-9.:_-]*|*:|*:*[!0-9]*|-*) cannot "\"${1##*@}\" is not a server address";; esac
+  case $host:$port in :*|*[!A-Za-z0-9.:_-]*|*:|*:*[!0-9]*|-*) cannot "\"$(shown "$1")\" is not a server address";; esac
+  real_port "$1"
+}
+# Linux takes 65979 for 443, because it cuts the number. Then the answer would be about another server.
+real_port() { [ ${#port} -lt 6 ] && [ "$port" -gt 0 ] && [ "$port" -lt 65536 ] || cannot "\"$(shown "$1")\" is not a server address"; }
+# An address can hold a password, also after a "?". Show only the kind of server, its name and its port, and "..." for the rest.
+shown() { # ADDRESS
+  case $1 in *[:=/?#]*|?*@*) ;; *) printf '%s\n' "$1"; return;; esac
+  kind='' rest=${1#*://}; [ "$rest" = "$1" ] || kind=${1%%://*}
+  case ${kind#jdbc:} in *[!A-Za-z0-9+._-]*) kind=...;; esac
+  name=${rest%%[/?#]*}
+  ! two_ways "$1" || name=...
+  name=${name##*@}
+  case $name in
+    \[*[!0-9A-Fa-f:.]*\]*|\[*\]*[!0-9:]*) name=...;; \[*\]|\[*\]:*) ;;   # an IPv6 address
+    *[!A-Za-z0-9.:_-]*) name=...;; *:*[!0-9]*) name=${name%%:*}:...;;
+  esac
+  printf '%s\n' "${kind:+"$kind://"}$name"
+}
+# A password can have a space. Then each word before the "@" can have a part of it. So show only what comes before the first ":".
+shown_start() { # WORD
+  kind='' rest=${1#*://}; [ "$rest" = "$1" ] || kind=${1%%://*}
+  case ${kind#jdbc:} in *[!A-Za-z0-9+._-]*) kind=...;; esac
+  case $rest in *:*) name=${rest%%:*}:;; *) name='';; esac
+  case ${name%:} in *[!A-Za-z0-9._-]*) name='';; esac
+  printf '%s\n' "${kind:+"$kind://"}$name..."
+}
+# An image can have a digest at its end, such as @sha256:0123... In me:password@sha256.example.com:5000/x, that is not a digest.
+no_digest() { # IMAGE
+  case ${#1}:${1##*@} in *:sha256:*[!0-9a-f]*|*:sha512:*[!0-9a-f]*) ;; *:sha256:?*|*:sha512:?*) digest=${1##*@}
+    case ${#digest} in 71|135) printf '%s\n' "${1%@*}"; return;; esac;; esac
+  printf '%s\n' "$1"
+}
+# One line of a list without a password. Somebody can forget the first word, and then the address is there.
+shown_line() { # CHECK NAME END. The result is in "first" and "second"
+  first=$1 second=$2
+  case $1 in *[:@/?#]*|?*=*|-*) case "$2 $3" in *@*) first=$(shown_start "$1");; *) first=$(shown "$1");; esac
+    case $2 in ''|until) ;; *) second=...;; esac; return;; esac   # the password can go on in the next word
+  keep=''; case $1:$(no_digest "$2") in *://*|*@*@*|*:*:*@*|image:*@*) ;; image:*|ssh:*) keep=yes;; esac
+  case $2 in *[?#=]*) keep='';; esac   # the name of an image does not have these, and a secret can come after them
+  case $keep:$3 in yes:|yes:"until "*) return;; esac
+  case $3 in *@*) second=$(shown_start "$2");; *) second=$(shown "$2");; esac
+}
+# In me:12/34@example.com, is the server "me", or is "12/34" a password? Programs do not agree on that. In me:1@2/3@example.com, it can be "2".
+two_ways() { # ADDRESS
+  rest=${1#*://}
+  # A web address can have an "@" after the name of the server. The name of a database does not have one.
+  case $1 in [Hh][Tt][Tt][Pp]*://*|[Ww][Ss][Ss]://*|[Tt][Ll][Ss]://*) ;; *://*) case $rest in *[/?#]*@*) return 0;; esac; return 1;; esac
+  case ${rest%%[/?#]*} in *@*|*:*) ;; *) return 1;; esac
+  case $rest in *[/?#]*@*) return 0;; esac; return 1
 }
 
+# An address that an app uses says which kind of server it is, for example postgresql+asyncpg://me@db.example.com/app
+# This sets "usual" (the port that such a server has), "start" (which words come before TLS) and "what".
+kind_of_server() { # ADDRESS
+  usual=443 start='' what="TLS server"
+  case $1 in
+    *://*) ;;
+    [Pp][Oo][Ss][Tt][Gg][Rr][Ee][Ss]*:*[!0-9]*|[Mm][Yy][Ss][Qq][Ll]*:*[!0-9]*|[Mm][Aa][Rr][Ii][Aa][Dd][Bb]:*[!0-9]*|[Jj][Dd][Bb][Cc]:*)
+      # Is "postgres" the kind of server, or the name of a user? But mysql:3306 is a name and a port.
+      cannot "I can read that address in two ways." "Give me the kind and the server, for example: postgres://db.example.com";;
+    *) return;;
+  esac
+  case $(printf %s "${1%%://*}" | tr '[:upper:]' '[:lower:]') in
+    http) cannot "that is a plain HTTP address, and plain HTTP does not have a lock." "To check HTTPS, leave out http://";;
+    https|wss|tls) ;; smtps) usual=465;; imaps) usual=993;;
+    smtp) usual=587 start=smtp what="mail server (SMTP)";; imap) usual=143 start=imap what="mail server (IMAP)";;
+    *+ssh|*+srv|*+unix) cannot "that address does not lead straight to the server, and I cannot follow it.";;
+    postgres|postgresql|postgres+*|postgresql+*|jdbc:postgresql) usual=5432 start=postgres what="PostgreSQL server";;
+    mysql|mysql2|mariadb|mysql+*|mariadb+*|jdbc:mysql|jdbc:mariadb) usual=3306 start=mysql what="MySQL server";;
+    # Without this, mongodb://db.example.com gets the answer of the web server on the same name.
+    *) cannot "I do not know that kind of server." "I can check https, postgres, mysql, smtp and imap." "If it starts with TLS, give me only its name and its port.";;
+  esac
+}
+open="Anybody on the way can read it today, without a quantum computer."
+# The settings of an address can lead the app to another server, and they can switch encryption off. In an address, "dis%61ble" is "disable".
+# Some words, such as "no-verify" and "skip-verify", only leave out the check of the certificate. With those, the app does encrypt.
+check_settings() { # ADDRESS
+  case $1 in *\?*) ;; *) return 0;; esac
+  settings=$(printf '%s\n' "${1#*\?}" | awk -v kind="$start" '
+    function clear(t,  out, i, two) {
+      while (i = index(t, "%")) { two = tolower(substr(t, i + 1, 2)); out = out substr(t, 1, i - 1) (two in sign ? sign[two] : "%"); t = substr(t, i + (two in sign ? 3 : 1)) }
+      return tolower(out t) }
+    function judge(t,  i, n, cut, name, value, no, yes, other, off, on, allow, unclear, kerberos) { n = split(t, part, "&")
+      for (i = 1; i <= n; i++) if (cut = index(part[i], "=")) { name = clear(substr(part[i], 1, cut - 1)); value = clear(substr(part[i], cut + 1))
+        no = value ~ /^(0|f|n|no|false|none|off|disabled?)$/; yes = value ~ /^(1|t|y|yes|true|on)$/
+        if (name ~ /^(host|hostaddr|port|service|socket|socketpath|pipe|unix_sock.*|localsocket.*)$/) other = 1
+        # With ssl=false, the drivers for Java and Node.js still encrypt, at least if the server can. Other ones do not.
+        else if (name == "ssl" && kind == "postgres" && no && value != "disable") unclear = 1
+        else if (name ~ /^(sslmode|ssl[-_]mode|ssl|usessl|tls)$/) { if (no) off = 1; else on = 1; if (value == "allow") allow = 1 }
+        else if (name ~ /^(auto_tls|starttls)$/) { if (no) off = 1; else on = 1 }
+        else if (name ~ /^(ssl_disabled|ignoretls)$/) { if (yes) off = 1; else on = 1 }
+        else if (name ~ /^require(ssl|tls)$/ && yes) on = 1
+        else if (name == "gssencmode") { if (value == "require") kerberos = 1; if (value == "prefer") on = 1 } }
+      return other ? "other" : kerberos ? "kerberos" : on && (off || unclear) ? "both" : off ? "off" : unclear ? "unclear" : allow ? "allow" : "fine" }
+    BEGIN { for (i = 32; i < 127; i++) sign[sprintf("%02x", i)] = sprintf("%c", i) }
+    # For most programs, the settings end at a "#". For the ones of PostgreSQL, a password can have a "#", and more settings can follow.
+    { all = judge($0); sub(/#.*/, ""); print (judge($0) == all ? all : "two") }') || settings=''
+  case $settings in
+    fine) ;;
+    other) cannot "that address has a second server in its settings." "Give me only the one to check, for example: postgres://db.example.com";;
+    both) cannot "that address has several settings for encryption, and one of them switches it off." \
+      "Apps do not agree on which one counts. Leave only one, and try again.";;
+    off) address "$1" "$usual"   # if that is not an address, stop here
+      bad "that address switches encryption off, so an app that uses it has no lock." "$open" "Take that setting out, and then check the server.";;
+    two) cannot "I can read that address in two ways, because it has a \"#\"." "If a password has a \"#\", write %23 in its place.";;
+    kerberos) cannot "with that address, an app encrypts with Kerberos, and I cannot check that.";;
+    unclear) cannot "that address has an \"ssl\" setting that apps read in different ways." \
+      "Write sslmode=disable or sslmode=require in its place, and try again.";;
+    allow) cannot "with that address, an app first tries without encryption." "Write require in place of allow, and then check the server.";;
+    *) cannot "I cannot read the settings of that address.";;
+  esac
+}
+
+nobody() { cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"; }
+not_open() { [ "$answer" != open ] || bad "$at does not encrypt$over." "$open" "Only its owner can change that." "If it is yours: $fixes"; }
 check_server() {
-  case $1 in [Hh][Tt][Tt][Pp]://*) cannot "that is a plain HTTP address, and plain HTTP does not have a lock." "To check HTTPS, leave out http://";; esac
-  address "$1" 443
+  kind_of_server "$1"
+  ! two_ways "$1" || cannot "I can read that address in two ways." "Give me only the server, for example: https://example.com:8443"
+  [ -z "$start" ] || check_settings "$1"
+  address "$1" "$usual"
+  [ -z "$start" ] || [ "$has_perl" ] || cannot "I need Perl to check this kind of server."
+  about="This is about recordings. It does not say that $host is safe from hackers."
+  [ -z "$start" ] || about="This is about the server. Your app can still use an old lock, or no lock."
   # If the long message fails, try a short one. If only that one works, try the long one again, because a server can fail once.
   at=$host; case $host:$port in *:443) ;; *:*:*) at="[$host]:$port";; *) at=$host:$port;; esac
+  # Look up the name one time only, and remember which computers answered. If one of them failed and then goes away, that is not a GOOD.
+  if [ "$has_perl" ]; then folder; reached=$d/reached addresses=$(addresses_of "$host" "$port" | head -n 16); : >"$reached"; [ "$addresses" ] || nobody; fi
   for kind in full new full; do
     answer_to "$host" "$port" $kind
-    [ "$answer" != unreachable ] || cannot "I cannot connect to $host on port $port." "Is the address right, and is the server up?"
+    [ "$answer" != unreachable ] || nobody
+    not_open
     case $kind:$(lock_age "$answer") in
-      full:new) good "$at accepts the new lock, $(lock_name "$answer")." "This is about recordings. It does not say that $host is safe from hackers.";;
+      full:new) good "$at accepts the new lock, $(lock_name "$answer")." "$about";;
       new:new) ;;
       new:*) break;;
     esac
@@ -352,16 +569,34 @@ check_server() {
   [ "$kind" = new ] || cannot "$at has the new lock, but it does not answer a long first message." \
     "Most programs send a long one, so they can fail here." "A device in front of the server may drop it."
   # A refusal can have other reasons. Offer old locks too before we blame the new one.
-  answer_to "$host" "$port" both
+  answer_to "$host" "$port" both; not_open
   case $(lock_age "$answer") in
-    old) bad "$at accepts only an old lock$over, $(lock_name "$answer")." "$later" "Only its owner can change that." "If it is yours: $fixes";;
+    # The server can have more old locks than the one that it picked, so do not say "only P-256".
+    old) set -- "If it is yours: $fixes"
+      case $start in
+        postgres) set -- "If it is yours, use PostgreSQL 18 or newer with OpenSSL 3.5." "Set this, and reload it:" "  ssl_groups = 'X25519MLKEM768:X25519:prime256v1'" \
+          "With an older OpenSSL, the server cannot start again with that line.";;
+        mysql) set -- "If it is yours, use MySQL 26.7 or newer. MariaDB needs OpenSSL 3.5.";;
+      esac
+      bad "$at accepts only old locks$over, such as $(lock_name "$answer")." "$later" "Only its owner can change that." "$@";;
   esac
+  [ -z "$start" ] || cannot "$at did not answer like a $what with encryption." "Is that the right kind of server, and the right port?"
   cannot "$at did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
 }
 
 check_servers() { # HOST...
   [ $# -gt 1 ] || check_server "$1"
-  for one; do case $one in ''|*[!!-~]*) cannot "\"$one\" is not a server address";; esac; done
+  # A shell cuts "postgres://me:one two@db.example.com" at the space. Do not connect to a part of a password, and do not show it.
+  for one; do case $one in *@*) case ${one%%@*} in *://*) ;; *) cannot "one of these words has an \"@\", but it does not start like an address." \
+    "If a password has a space, write %20 in its place. If not, start with https://";; esac;; esac; done
+  for one; do case ${one%%[/?#]*} in *=*) cannot "one of these words has an \"=\", but it does not start like an address." \
+    "Give me only the server, for example: postgres://db.example.com";; esac; done
+  # A setting after the "?" can be the first half of a password too. We know only of "sslmode" that it is not one.
+  left=$#
+  for one; do left=$((left - 1)); case $left:$one in 0:*) ;; *\?*) case ${one#*\?} in *[!A-Za-z_=-]*|*=*=*) ;; [Ss][Ss][Ll][Mm][Oo][Dd][Ee]=*|[Ss][Ss][Ll]-[Mm][Oo][Dd][Ee]=*) continue;; esac
+    cannot "one of these words can have a password, and another word comes after it." \
+      "If it has a space, write %20 in its place. If not, leave out the \"?\" and the text after it.";; esac; done
+  for one; do case $one in ''|*[!!-~]*) cannot "\"$(shown "$one")\" is not a server address";; esac; done
   printf 'server %s\n' "$@" >"$tmp/list"; [ $(($(wc -l 2>/dev/null <"$tmp/list") + 0)) = $# ] || cannot "I cannot write to $tmp. Is the disk full?"
   check_many "$tmp/list" servers
 }
@@ -369,7 +604,8 @@ check_servers() { # HOST...
 # Check each line of a file, and print one line for each. A line is "server HOST", "image NAME" or "ssh HOST".
 # With "until 2027-06-30" at its end, a known BAD can pass until that day.
 check_list() { # FILE
-  [ -f "$1" ] && [ -r "$1" ] || cannot "I cannot read the file $1."
+  case $1 in *://*) cannot "give me a file, not an address.";; esac   # it can have a token
+  [ -f "$1" ] && [ -r "$1" ] || cannot "I cannot read the file $(typed "$1")."
   tr -d '\r' <"$1" | grep -v '^[[:space:]]*\(#.*\)\{0,1\}$' >"$tmp/list" || cannot "there is no line in $1 that I can check."
   [ -z "$csv" ] || echo checked_at,check,target,answer,lock,accepted_until,detail >&3 || lost=yes
   echo "Checked on $(date -u '+%Y-%m-%d at %H:%M UTC'):"; echo
@@ -382,7 +618,7 @@ check_many() { # FILE WHAT
     [ $((n % many)) -gt 0 ] || wait
   done <"$1"
   wait
-  all=$n n=0 old=0 unknown=0 accepted=0 today=$(date -u +%Y%m%d)
+  all=$n n=0 old=0 unknown=0 accepted=0 or='' today=$(date -u +%Y%m%d)
   while read -r kind name until; do
     passes='' lock=''; n=$((n + 1)); line=$(grep '^\(GOOD\|BAD\|STOP\): ' "$tmp/$n.answer" | sed -n '$p'); answer=${line%%:*} line=${line#*: }
     # For an image, say which tools we checked. They are not the app itself.
@@ -391,44 +627,54 @@ check_many() { # FILE WHAT
       GOOD) lock=$(lock_in "$line");;
       BAD) lock=$(lock_in "$line") missing=''; ! grep -q '^  STOP ' "$tmp/$n.answer" || missing=yes line="$line (I could not check all of its tools)"
         if [ -z "$until" ] || [ "$(echo "${until#until }" | tr -d -)" -lt "$today" ]; then
-          old=$((old + 1)); [ -z "$until" ] || line="$line (you accepted it $until)"
+          old=$((old + 1)); [ "$lock" != none ] || or=" or no lock"; [ -z "$until" ] || line="$line (you accepted it $until)"
         elif [ "$missing" ]; then unknown=$((unknown + 1))
         else accepted=$((accepted + 1)) passes=${until#until } line="$line (accepted $until)"; fi;;
       *) unknown=$((unknown + 1)) answer=STOP;;
     esac
-    printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$line"
-    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$kind" "$name" "$answer" "$lock" "$passes" "$line" >&3 || lost=yes
+    shown_line "$kind" "$name" "$until"
+    # Some answers say only "that address", and in a list, that can be any of them. A server can have the name "app" or "it", so look for "that" first.
+    if [ "$first" = server ]; then host=${second#*://}
+      case $line in *"that address"*|*"that kind of"*|"that is "*) ;; *"${host%:*}"*) host='';; esac; [ -z "$host" ] || line="$second: $line"; fi
+    printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$line" | tr -cd '\012\040-\176'
+    [ -z "$csv" ] || row "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$first" "$second" "$answer" "$lock" "$passes" "$line" >&3 || lost=yes
   done <"$1"
   echo
   [ -z "$lost" ] || cannot "I could not write the whole table."
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
   what=$1; shift
-  [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock." "$@" "$later" "Fixes: $fixes"
+  [ -z "$or" ] || set -- "$@" "Anybody on the way can read a connection without a lock today."
+  [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock$or." "$@" "$later" "Fixes: $fixes"
   [ $unknown = 0 ] || cannot "I could not check $unknown of $all $what."
-  [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list."
-  good "all $all $what use the new lock."
+  set --; ! cat "$tmp"/*.answer | grep -q '^  This is about the server\.' || set -- "For a database or a mail server, this is about the server." "Your app can still use an old lock, or no lock."
+  [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list." "$@"
+  good "all $all $what use the new lock." "$@"
 }
 # One row of the table. A spreadsheet runs a cell that starts with one of these signs, and a name can come from somebody else.
 row() { comma=; for field; do printf '%s"%s"' "$comma" "$(printf %s "$field" | tr -d '\000-\037\177' | sed "s/^[=+@-]/'&/; s/\"/\"\"/g")"; comma=,; done; echo; }
-# The name of the lock is behind the last comma of our sentence, for example "github.com accepts only an old lock, X25519."
-lock_in() { case $1 in *"TLS 1.2."*) echo TLS 1.2;; *) printf '%s\n' "$1" | sed -n 's/.* lock[^,]*, \([^,()]*\)\.$/\1/p';; esac; }
+# The name of the lock is behind the last comma of our sentence, for example "github.com accepts only old locks, such as X25519."
+lock_in() { case $1 in *"TLS 1.2."*) echo TLS 1.2;; *" does not encrypt"*|*" switches encryption off"*) echo none;; *) printf '%s\n' "$1" | sed -n 's/, such as /, /; s/.* lock[^,]*, \([^,()]*\)\.$/\1/p';; esac; }
 one_check() { # CHECK NAME [until DATE]
-  case $3 in ''|"until "20[0-9][0-9]-0[1-9]-[0-3][0-9]|"until "20[0-9][0-9]-1[0-2]-[0-3][0-9]) ;; *) cannot "\"$1 $2 $3\" has an end that I do not know. Write: until 2027-06-30";; esac
+  shown_line "$1" "$2" "$3"
+  case $3 in ''|"until "20[0-9][0-9]-0[1-9]-[0-3][0-9]|"until "20[0-9][0-9]-1[0-2]-[0-3][0-9]) ;; *) cannot "\"$first $second\" has an end that I do not know. Write: until 2027-06-30";; esac   # the end can be a part of a password
   case $3 in *-00|*-3[2-9]|*-02-3[01]|*-0[469]-31|*-11-31) cannot "\"$3\" is not a day.";;
     *-02-29) day=${3#until }; [ $((${day%%-*} % 4)) = 0 ] || cannot "\"$3\" is not a day.";; esac
   case $1:$2 in server:?*) check_server "$2";; image:[!-]*) check_image "$2";; ssh:[!-]*) check_ssh "$2";; esac
-  cannot "\"$1 $2\" is not a check that I know."
+  cannot "\"$first $second\" is not a check that I know."
 }
 
 check_ssh() { # HOST, or options of ssh and HOST
   # An address of git, such as git@github.com:you/project.git, has a path at the end. ssh does not want it.
-  n=$#
+  n=$# said=ssh
   while [ "$n" -gt 0 ]; do
     word=$1; shift; n=$((n - 1))
     case $word in -*|*://*|*[=[]*|*@*:*:*) ;; *@*:*) word=${word%%:*};; esac
     set -- "$@" "$word"
+    # An option can have a whole command in it, with a password. So show only the name of such an option.
+    case $word in *[!!-~]*|*=*) word=${word%%[:=]*}; word=${word%%[!!-~]*}...;; *:*@*) word=${word%%:*}:...@${word##*@};; esac
+    said="$said $word"
   done
-  settings=$(ssh -G "$@" 2>"$tmp/why") || cannot "ssh does not understand: ssh $*" "$(first_line <"$tmp/why")"
+  settings=$(ssh -G "$@" 2>"$tmp/why") || cannot "ssh does not understand: $said" "$(first_line <"$tmp/why")"
   setting() { printf '%s\n' "$settings" | awk -v name="$1" '$1 == name && !seen { sub(/^[^ ]* /, ""); print; seen = 1 }'; }
   host=$(setting hostname) port=$(setting port) family=$(setting addressfamily)
   case $has_perl:$family in :inet*) cannot "your SSH settings use only one kind of address, and I need Perl to follow that.";; esac
@@ -524,7 +770,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
     bad "$label offers only old locks." "$later" "Fixes: $fixes"
   fi
   if [ "$own_proxy" ]; then answer=proxy
-  else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port"); split; fi
+  else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port" "$offered"); split; fi
   # A server can pick only what the program offers.
   case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
   case $(lock_age "$answer") in
@@ -648,8 +894,10 @@ check_computer() {
   check_tools "on this computer" 127.0.0.1 "$list"
 }
 
+is_image() { case $(no_digest "$1") in *://*|*@*|*[?#=]*) return 1;; esac; }   # an address can hold a password, so do not show it
 check_image() {
   image=$1; shift
+  is_image "$image" || cannot "\"$(shown "$image")\" is not the name of an image."
   box=docker; command -v docker >/dev/null 2>&1 || box=podman
   command -v $box >/dev/null 2>&1 || cannot "this computer has no docker and no podman."
   # A container on another computer cannot reach us.
@@ -807,7 +1055,7 @@ check_all() { # COMMAND...
   [ -r /proc/net/tcp ] || [ -x /usr/sbin/lsof ] || command -v lsof >/dev/null 2>&1 || cannot "I need lsof to follow a whole command on this system."
   [ -r /proc/net/tcp ] || PATH=$PATH:/usr/sbin perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or exit 1;
     exit(`lsof -nP -a -p $$ -iTCP -Fn 2>/dev/null` !~ /:@{[$s->sockport]}$/m)' || cannot "lsof does not work here, so I could miss connections."
-  name=${1##*/}; case $name in env|sh|bash) name="Your command";; esac
+  name=${1##*/}; case $name:$1 in env:*|sh:*|bash:*|*@*:*|*:*[:=]*) name="Your command";; esac   # with one of those marks, it can be a password
   folder
   keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
   i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -824,7 +1072,7 @@ check_all() { # COMMAND...
     export JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:-} -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$port -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=$port"
     # In the background, a command does not hear Control-C. Switch that on again.
     exec perl -e "$own_locale"'; open my $file, ">", shift; print $file $$; close $file; $SIG{INT} = "DEFAULT";
-      exec { $ARGV[0] } @ARGV or print STDERR "$ARGV[0]: $!\n"; exit 127' "$d/command" "$@"
+      exec { $ARGV[0] } @ARGV or print STDERR $ARGV[0] =~ /[:=\@]/ ? "Your command" : $ARGV[0], ": $!\n"; exit 127' "$d/command" "$@"
   ) <&3 3<&- & command=$!
   while :; do code=0; wait $command || code=$?; kill -0 $command 2>/dev/null || break; done
   # A Control-C can end the "wait" at the same moment as the command. Then ask for the exit code again.
@@ -905,7 +1153,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
       else if (c ~ /["\047]/) q = c
       else if (c substr(s, i + 1, 1) == "<<") { w = w "<"; i++; while (substr(s, i + 1, 1) ~ /^[ \t]$/) w = w substr(s, ++i, 1) } }   # as in lex.go of BuildKit
     return all }
-  function known(platform) { return platform !~ /[$]/ ? platform : platform ~ /^[$][{]?(BUILD|TARGET)PLATFORM[}]?$/ ? "" : "unknown" }
+  function known(platform) { gsub(/["\047]/, "", platform); return platform !~ /[$]/ ? platform : platform ~ /^[$][{]?(BUILD|TARGET)PLATFORM[}]?$/ ? "" : "unknown" }
   function goes_on(line) { return line ~ /(^|[^\\])\\[ \t]*$/ }   # two backslashes at the end are only text
   function inside(line) {
     if (ends == "") return 0
@@ -917,7 +1165,7 @@ scripts='function scripts(s,  i, c, q, w, sign, all) {
 images_in() { # DOCKERFILE
   awk "$scripts"'
   function show(name, written) { gsub(/[^!-~]|\\/, "?", name); gsub(/[^!-~]|\\/, "?", written)
-    platform = known(platform); if (platform == "" || platform ~ /[^A-Za-z0-9\/._-]/) platform = "-"
+    platform = known(platform); if (platform == "") platform = "-"; else if (platform ~ /[^A-Za-z0-9\/._-]/) platform = "unknown"
     if (!seen[name " " written " " platform]++) print name, written, platform }
   { line = $0; sub(/\r$/, "", line); if (NR == 1) sub(/^\357\273\277/, "", line) }
   inside(line) { next }
@@ -943,7 +1191,7 @@ images_in() { # DOCKERFILE
       name = w[i]; sub(/^--(mount=(.*,)?)?from=/, "", name); sub(/,.*/, "", name)
       if (name !~ /^[0-9]*$|[$]/ && !(tolower(name) in stage)) show(name, name) } }
   END { if (ends != "") { name = "<<" substr(ends, 2, index(ends, "\n") - 2); show(name, name) }
-    exit odd || held != "" }' "$1"
+    exit odd || held != "" }' <"$1"   # awk takes a file name with a "=" as a setting
 }
 # The smallest change comes first: a newer Debian under the same language. If that image does not exist, leave out the last
 # part of the version, such as the 2 in 3.2.2. After that comes a newer version of the language.
@@ -969,15 +1217,30 @@ fewer() { # NEW OLD
   (set -f; set -- $1 "|" $2; n=0; while [ "$1" != "|" ]; do n=$((n + 1)); shift; done; [ $n -lt $(($# - 1)) ])
 }
 
+# A command or a path in a Dockerfile can have a password in any form. So in a change that we show, each step but FROM has only its images.
+no_secrets() {
+  no_password | awk '/^[-+]/ { gsub(/\?[^ \t}]*/, "?...") } /^[-+][^A-Za-z#]*[Ff][Rr][Oo][Mm][ \t]/ || !/^[-+]/ { print; next } {
+    match($0, /^.[ \t]*/); line = substr($0, 1, RLENGTH); n = split(substr($0, 2), word); i = 1
+    if (word[1] !~ /^--/) { line = line word[1]; i = 2 }   # RUN or COPY. If FROM is on the line before, it is the image
+    for (; i <= n && word[i] ~ /^--[^"]*$/; i++) { one = word[i]; list = "," substr(one, 9)   # with quotes, a value can have a space
+      if (one ~ /^--mount=/ && match(list, /,[Ff][Rr][Oo][Mm]=[^,]*/))   # a path can have "=from=" too
+        one = "--mount=" (RSTART > 1 ? "...," : "") substr(list, RSTART + 1, RLENGTH - 1) (RSTART + RLENGTH <= length(list) ? ",..." : "")
+      else if (one !~ /^--from=/) sub(/=.*/, "=...", one)
+      line = line (i > 1 ? " " : "") one }
+    print line (i > n ? "" : " ...") }'
+}
 check_fix() { # DOCKERFILE|IMAGE
+  [ -f "$1" ] || is_image "$1" || cannot "\"$(shown "$1")\" is not the name of an image."
   if [ -f "$1" ]; then images_in "$1"; else echo "$1 $1"; fi >"$tmp/images" ||
     cannot "I cannot read $1." "It has an \"# escape\" line, it sets TARGETPLATFORM itself, or its last line ends with a \"\\\"."
   [ -s "$tmp/images" ] || cannot "I found no FROM line in $1."
-  [ ! -f "$1" ] || cp "$1" "$tmp/new" || cannot "I cannot write to $tmp. Is the disk full?"
+  # awk ends each line. If only the new file had an end after its last line, that line would look like a change.
+  [ ! -f "$1" ] || { awk 1 <"$1" >"$tmp/old" && cp "$tmp/old" "$tmp/new"; } || cannot "I cannot write to $tmp. Is the disk full?"
   olds=0 fixed=0 better=0 unknown=0
   while read -r now text platform <&4; do
+    is_image "$now" || { unknown=$((unknown + 1)); printf '  '; word STOP; printf '  "%s" is not the name of an image.\n' "$(shown "$now")"; continue; }
     case $platform in -) platform=;;
-      unknown) unknown=$((unknown + 1)); printf '  '; word STOP; printf '  %s: its platform is in an ARG line, so I do not know which one to check.\n' "$now"; continue;;
+      unknown) unknown=$((unknown + 1)); printf '  '; word STOP; printf '  %s: I cannot tell its platform, so I do not know which one to check.\n' "$now"; continue;;
     esac
     after=$(old_tools_in "$now"); shown=$now${platform:+" for $platform"}; printf '  '
     case $after in
@@ -1002,7 +1265,7 @@ check_fix() { # DOCKERFILE|IMAGE
     [ "$best" != "$first" ] || continue
     [ -f "$1" ] || continue
     # A name in the file can have a variable. Show the new line only if it leads to the image that we tried.
-    awk -v last="FROM $wanted" 'NR == 1 { sub(/^\357\273\277/, "") } toupper($1) == "FROM" { exit } { print } END { print last }' "$1" >"$tmp/try"
+    awk -v last="FROM $wanted" 'NR == 1 { sub(/^\357\273\277/, "") } toupper($1) == "FROM" { exit } { print } END { print last }' "$tmp/old" >"$tmp/try"
     case $(images_in "$tmp/try") in "$found "*) new=$wanted;; esac
     [ "$new" != "$text" ] || { echo "        Its version is in an ARG line. Change that line by hand."; continue; }
     awk -v old="$text" -v new="$new" -v platform="$platform" "$scripts"'
@@ -1019,13 +1282,15 @@ check_fix() { # DOCKERFILE|IMAGE
           $0 = $0 substr(rest, 1, i - 1) (whole ? new : old); rest = substr(rest, i + length(old)) }
         $0 = $0 rest } { print mark $0; mark = ""; so_far = so_far this }' "$tmp/new" >"$tmp/newer" && mv "$tmp/newer" "$tmp/new"
   done 4<"$tmp/images"
-  if [ -f "$1" ] && ! cmp -s "$1" "$tmp/new"; then color=; [ ! -t 1 ] || [ "${NO_COLOR:-}" ] || color=yes
-    echo; diff -u "$1" "$tmp/new" | plain | awk -v file="$1" -v color="$color" '
+  if [ -f "$1" ] && ! cmp -s "$tmp/old" "$tmp/new"; then color=; [ ! -t 1 ] || [ "${NO_COLOR:-}" ] || color=yes
+    # Show only the lines that change. The next line can be the second half of a password.
+    echo; diff -U0 "$tmp/old" "$tmp/new" | plain | no_secrets | awk -v file="$1" -v color="$color" '
       NR < 3 { $0 = substr($0, 1, 4) file } { c = /^-/ ? 31 : /^[+]/ ? 32 : 0 }
       { print (c && color ? "\033[" c "m" $0 "\033[0m" : $0) }'
-    # Names of the old system, and packages with a version in their name, can stop the build.
-    lines=$(plain <"$tmp/new" | grep -nE 'buster|bullseye|bookworm|jammy|noble|python3\.[0-9]|php[78]\.[0-9]|openjdk-[0-9]' | grep -viE '^[0-9]+:[[:space:]]*(#|FROM )' || :)
-    if [ "$lines" ]; then echo; echo "Look at these lines too. They can belong to the old system:"; printf '%s\n' "$lines" | sed 's/^/  line /'; fi
+    # Names of the old system, and packages with a version in their name, can stop the build. Show only that name, because the line can have a password.
+    lines=$(awk 'tolower($0) !~ /^[ \t]*(#|from )/ && match($0, /buster|bullseye|bookworm|jammy|noble|python3\.[0-9]+|php[78]\.[0-9]+|openjdk-[0-9]+/) {
+      print "  line " NR ": " substr($0, RSTART, RLENGTH) }' "$tmp/new")
+    [ ! "$lines" ] || printf '\n%s\n%s\n' "Look at these lines too. They can belong to the old system:" "$lines"
   fi
   echo
   all=$(wc -l <"$tmp/images" | tr -d ' ')
@@ -1036,6 +1301,343 @@ check_fix() { # DOCKERFILE|IMAGE
   [ $olds = 0 ] || bad "$olds of $all images $([ $olds = 1 ] && echo has || echo have) an old lock." "$@"
   [ $unknown = 0 ] || cannot "I could not check $unknown of the images."
   good "all images in $file offer the new lock in the tools that I know."
+}
+
+# Read each version of each file in a git repo, and print one line for each file with a lock: KIND, name, lock, day.
+# A file of today is old, same, rotate, kept, was, other, unsure, early, moved or good. One that went away is left or lost. The shell part below has their sentences.
+# Other lines are about the whole repo: gone, short, modules, lfs and remote. The last line is "end". No part of this uses a key or opens a file.
+# shellcheck disable=SC2016
+locked_files='
+  my ($dir, $since, $room) = @ARGV; my $code = 3; binmode STDOUT;
+  # Somebody else can write the settings of a repo. A setting can start a program or hide a file. It can also give git a file that never ends,
+  # and then git takes all the memory of the computer. So the ones that matter are fixed here.
+  delete @ENV{grep { /^GIT_/ && !/^GIT_(CONFIG|EXEC_PATH)/ } keys %ENV};
+  @ENV{qw(GIT_NO_LAZY_FETCH GIT_ALLOW_PROTOCOL GIT_NO_REPLACE_OBJECTS GIT_GRAFT_FILE GIT_OPTIONAL_LOCKS)} = (1, "none", 1, "/dev/null", 0);
+  my @git = ("git", "-C", $dir, "--no-pager", map { ("-c", $_) }
+    qw(core.fsmonitor=false core.commitGraph=false log.showSignature=false log.showRoot=true log.diffMerges=separate log.mailmap=false diff.relative=false diff.orderFile=/dev/null));
+  # Give each part of what git prints to a small function. If git fails, its own words are in our standard error.
+  sub git { my ($end, $do, @words) = @_;
+    open my $from, "-|", @git, @words or exit $code; binmode $from; local $/ = $end;
+    while (defined(my $part = <$from>)) { chomp $part; $do->($part) }
+    close $from or exit $code }
+  sub row { print join("\t", map { (my $t = $_) =~ s/([^ -~])/sprintf "\\%03o", ord $1/ge; $t } @_), "\n" }   # odd characters as git shows them
+
+  # ---- Which locks does one file have? Each way to lock a file adds what it finds to the list: old, new, or other if we cannot judge it.
+  # Each pattern has a limit, or it stops where the next one can start. Without that, a file of 1 MB can keep us busy for hours.
+  my ($on, @seals, @keys, @blocks);
+  my $sops_base = qr/RU5DW0FFUzI1Nl9HQ00s|VOQ1tBRVMyNTZfR0NNL|FTkNbQUVTMjU2X0dDTS/;   # "ENC[AES256_GCM," in base64, for each place in a group of 3 bytes
+  my $code_text = qr/[A-Za-z0-9+\/]{40}|(?:[A-Za-z0-9+\/]{4,39}\s{1,99}){9}|(?:[A-Za-z0-9+\/]{1,39}\s{1,99}){20}/;   # the start of a real block, also in short lines, and not only words about one
+  my $pointer = qr/^version (?:https:\/\/(?:git-lfs|hawser)\.github\.com\/spec\/v1|http:\/\/git-media\.io\/v\/2)\s/;   # a file in Git LFS, with its new and its two old names
+  sub found { my ($age, $name) = @_; $on->{$age}{$name} = 1 }
+  sub unbase { my $t = $_[0]; my $out = ""; $t =~ tr{A-Za-z0-9+/}{}cd; $t =~ tr{A-Za-z0-9+/}{ -_};   # some systems have no MIME::Base64
+    $out .= unpack "u", chr(32 + int(length($1) * 3 / 4)) . $1 while $t =~ /(.{1,60})/gs; $out }
+  sub age { # the start of a file that age locked. There, each line with "->" is one lock
+    my ($lines, $mark) = $_[0] =~ /^age-encryption\.org\/v1\r?\n(.*?)\n---(?: ([\w+\/]{43}))?/s; my $n = 0;
+    push @blocks, "age $mark" if $mark;   # one file can have several of these. Each time that age locks a password, this mark is another one
+    for (($lines // "") =~ /^-> (\S+)/mg) {   # the names are from "age-inspect" of age 1.4
+      next if /-grease$/; $n++;
+      if (/^mlkem768(x25519|p256tag(v2)?)$/) { found(new => "ML-KEM") }
+      elsif (/^(X25519|ssh-ed25519|ssh-rsa|piv-p256|p256tag(v2)?|tpm-ecc|tlock|ledger-k256)$/) { found(old => $_) }
+      elsif ($_ eq "scrypt") { found(new => "a passphrase") }
+      else { found(other => "age with $_") }
+    }
+    $n or found(other => "an age file that I cannot read") }
+  sub age_text { # the same file as text: in YAML, behind the "#" of a comment, or in one long string
+    my $text = $_[0]; my $at = 0;
+    # Each block must start with the right words. If one does not, somebody can still repair and open it
+    for ($text =~ /-----BEGIN AGE ENCRYPTED FILE-----.{0,300}?($code_text)/sg) { /^YWdlLWVuY3J5cHRpb24ub3Jn/ or found(other => "an age file that I cannot read") }
+    (my $joined = $text) =~ tr/ \t\r\n//d; my $n = () = $joined =~ /YWdlLWVuY3J5cHRpb24ub3Jn/g; $n -= () = $text =~ /YWdlLWVuY3J5cHRpb24ub3Jn/g;
+    found(other => "an age file that I cannot read") if $n;   # the first words go over two lines
+    while (($at = index $text, "YWdlLWVuY3J5cHRpb24ub3Jn", $at) >= 0) {
+      my $near = $at < 99 ? $at : 99; my $before = substr $text, $at - $near, $near;
+      $before =~ s/.*\n//s or $at == $near or $before = "";   # only what is on the same line
+      pos $text = $at; my $lines = "";
+      $lines .= $1 while $text =~ /\G(?:[^\S\n]*\n(?:\Q$before\E|\s*))?([A-Za-z0-9+\/]+)/gc;
+      $at = pos $text; age(unbase($lines));
+    } }
+  sub pgp { # the start of a PGP message. It has one part for each key that opens it, and the part has the number of the kind of key
+    my $raw = $_[0]; my ($n, $at) = (0, 0);
+    while (substr($raw, $at, 6) =~ /^(?:\xc1(?:([\x00-\xbf])|([\xc0-\xdf].)|\xff(.{4}))|\x84(.)|\x85(..)|\x86(.{4}))/s) {
+      my $size = defined $2 ? (ord($2) - 192) * 256 + ord(substr $2, 1) + 192 : unpack "N", substr "\0\0\0" . ($1 // $3 // $4 // $5 // $6), -4;
+      my $part = substr $raw, $at + $+[0], $size; $at += $+[0] + length $part; $n++;
+      my $kind = $part =~ /^\x03.{8}(.)/s ? ord $1 : 0;
+      found($kind =~ /^(8|35|36)$/ ? (new => "ML-KEM") : $kind =~ /^(1|2|3|16|18|25|26)$/ ? (old => "PGP") : (other => "PGP"));
+    }
+    # After the keys comes the locked text. If something else comes, it can be one more key in a form that we do not know
+    $n && substr($raw, $at, 1) =~ /[\xd2\xd4\xc9\xa4-\xa7]/ or found(other => "PGP") }
+  sub sops_keys { # SOPS seals the values with an inner key. For each lock, the part "sops" has a copy of that key with the name "enc"
+    my ($text, $n) = ($_[0], 0); my $start = $text =~ /(?:^[^\S\n]*|[{,]\s*)["\x27]?(?:sops["\x27]?\s*:|\[sops\]|sops_)/m ? $-[0] : 0;
+    my $keys = substr $text, $start; $text = substr $text, 0, $start;
+    $keys =~ s{(?:\b|_)enc["\x27]?\s*[:=]\s*(?:[|>][-+\d]*\s+)?["\x27]?(-----BEGIN ([A-Z ]+)-----[^-]*+(?:-(?!----)[^-]*+)*+-----END|[^\s"\x27,\}]*)}{
+      my ($copy, $kind, $all) = ($1, $2 // "", $&);
+      if ($copy =~ /^ENC\[/) { $all } else {
+        $n++; $copy =~ s/^-----.*?-----|-----END$//sg; $copy =~ s/^.*?\n\s*\n//s if $kind =~ /^PGP/;
+        if ($kind =~ /^AGE/) { age(unbase($copy)) } elsif ($kind =~ /^PGP/) { pgp(unbase($copy)) } else { found(other => "a key of a cloud, or one that I do not know") }
+        $copy =~ s/\s+//g; push @keys, "key " . substr $copy, -80 if length $copy > 40; "" } }gse;
+    $n or found(other => "SOPS without its keys");
+    # With groups, one old key can be only a part of what opens the file
+    if ($on->{old} && ($on->{new} || $on->{other}) && $keys =~ /key_groups|shamir_threshold/ && $keys !~ /shamir_threshold["\x27]?\s*[:=]\s*["\x27]?1\b/) {
+      $on = { other => { "groups of old and new keys" => 1 } } }
+    "$text$keys" }
+  sub locks { my ($raw, @names) = @_; ($on, @seals, @keys, @blocks) = ({});
+    $raw =~ tr/\0//d if $raw =~ /^(\xff\xfe|\xfe\xff)/;   # Windows can write two bytes for each letter
+    age($raw) if $raw =~ /^age-encryption\.org\//;
+    # An age file can also be inside another one, such as a tar file. In a text about age, the lines after the locks are readable
+    while ($raw =~ /(?<=.)age-encryption\.org\/v\d[^\n]{0,99}\n(?=-> )/sg) { my $first = $-[0];
+      1 while $raw =~ /\G(?:-> [^\n]*|[\w+\/]*=*\r?)\n/gc;
+      $raw =~ /\G--- [\w+\/]{43}[^\n]*\n(.{32})/sgc or next; my $end = $-[1];
+      age(substr $raw, $first, $end - $first) if $1 =~ /[^\t\r\n -~]/ }
+    found(other => "git-crypt") if $raw =~ /^\0GITCRYPT\0/;
+    # The first byte of a PGP file says what it is. A file with only a public key is not a locked one
+    my $byte = ord $raw; my $sort = $byte & 64 ? $byte & 63 : ($byte & 63) >> 2;
+    found(other => "PGP") if $byte > 127 && $sort =~ /^(1|3|9|18)$/ && grep { /\.(gpg|pgp|secret)$/i } @names
+      or $raw =~ /^[\x8c\xc3].(?:\x04[\x01-\x0d]|\x05[\x01-\x0d][\x01-\x03]|\x06.[\x01-\x0d][\x01-\x03].)(?:[\x00\x01\x03][\x01-\x0e]|\x04)/s   # with a passphrase
+      or $raw =~ /^(?:\x84.|\x85..|\x86.{4}|\xc1(?:[\x00-\xbf]|[\xc0-\xdf].|\xff.{4}))(?:\x03.{8}|\x06(?:\x15\x04.{20}|\x21\x06.{32}|\x00))[\x01-\x03\x08\x10\x12\x19\x1a\x23\x24]/s;
+    found(other => "S/MIME") if $raw =~ /^\x30.{1,5}\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x03/s;
+    found(other => "a file in Git LFS") if $raw =~ $pointer && grep { /\.(age|asc|gpg|pgp|enc|sops|eyaml|ejson|env)\b|secret/i } @names;
+
+    # From here on, it is about text. In JSON, "\n" is the end of a line, "\/" is a "/", and "\u002B" is a "+".
+    # Kubernetes can put a whole locked file into base64
+    (my $text = $raw) =~ s/(?<!\\)\\++[nr]/\n/g; $text =~ s/(?<!\\)\\++\//\//g; $text =~ s/(?<!\\)\\++u00([2-7][0-9A-Fa-f])/chr hex $1/ge;
+    $text .= "\n" . unbase($1) while $raw =~ /(LS0tLS1CRUdJTiB(?:BR0Ug|QR1Ag)[A-Za-z0-9+\/\s]+)/g;
+    (my $joined = $raw) =~ tr/ \t\r\n//d;   # the base64 can be on one line, or on many
+    if ($joined =~ $sops_base) { while ($raw =~ /(?<![\w+\/])([\w+\/]{40,}+(?:\s{1,99}+[\w+\/]{40,}+)*+(?:\s{1,99}+[\w+\/]++)?+)/g) {
+      my $more = unbase($1); $text .= "\n$more" if $more =~ /ENC\[AES256_GCM,/ } }
+    # A text about SOPS has short examples. In a real value, the random start value (iv) alone has more than 40 letters
+    @seals = $text =~ /ENC\[AES256_GCM,data:[^,\]]*,(iv:[\w+\/=]{40,}+(?:,tag:[\w+\/=]*+)?)[^\]\[]*+\]/g; if (@seals) { my @before = @blocks; $text = sops_keys($text); @blocks = @before }
+    if ((() = $text =~ /-----BEGIN (?:AGE|PGP)/g) > 1000) { found(other => "it has more than 1,000 locks") }   # else this can take minutes
+    else { age_text($text); found(other => "PGP") if $text =~ /-----BEGIN PGP MESSAGE.{0,300}?$code_text/s }
+    for ($text =~ /ENC\[([A-Z]\w+),[A-Za-z0-9+\/]{20}/g) { found($_ eq "PKCS7" ? (old => "RSA of eyaml") : (other => "eyaml with $_")) }
+    found(other => "S/MIME") if $text =~ /(?<!PKCS7,)MI[A-Q][\w+\/]{0,8}(?:YJKoZIhvcNAQcD|BgkqhkiG9w0BBwOg|GCSqGSIb3DQEHA6)/;
+    found(old => "secp256k1 of dotenvx") if $text =~ /(?:["\x27]|=[ \t]*)encrypted:/ && $text =~ /^DOTENV_PUBLIC_KEY|(?:["\x27]|=[ \t]*)encrypted:B[A-Za-z0-9+\/]{100}/m;
+    found(old => "X25519 of ejson") if $text =~ /EJ\[1:[A-Za-z0-9+\/]{40,}=*:[A-Za-z0-9+\/]{30,}=*:/;
+    # A README, or the file that teaches Kubernetes the word SealedSecret, has the same words but no locked value
+    if ($text =~ /kind["\x27]?\s*:\s*["\x27]?SealedSecret\b/ && $text =~ /encryptedData["\x27]?\s*:/ && grep { tr/A-Za-z0-9+\/// > 189 && /[A-Z]/ } $text =~ /(?:[A-Za-z0-9+\/]{20,}+\s{0,99}+)+[A-Za-z0-9+\/]*/g) {
+      found(old => "RSA of Sealed Secrets") }
+    elsif ($text =~ /(?<![\w+\/=])Ag[A-D](?!AA)[A-Za-z0-9+\/]{680}/) { found(other => "a value that looks like Sealed Secrets") }
+    %$on ? $on : undef }
+  my $sign = qr/ENC\[[A-Z]\w+,[\w+\/:]{20}|EJ\[1:|SealedSecret\b|BEGIN (?:AGE|PGP MESSAGE)|age-encryption\.org|YWdlLWVuY3J5cHRpb24|LS0tLS1CRUdJTiB|$sops_base|(?:["\x27]|=[ \t]*)encrypted:|\bAg[A-D][A-Za-z0-9+\/]{80}/;
+
+  # ---- Which versions of which files are there?
+  # The function gets: the mode, the version, how it changed, the name, the day, the version before it, the commit, and how many parents that has.
+  sub versions { my ($do, @from) = @_; my ($day, $entry, $commit, @parents);
+    git("\0", sub { my $part = $_[0];
+      if ($entry) { my $old = pop @$entry; $do->(@$entry, $part, $day, $old, $commit, scalar @parents); undef $entry }
+      elsif ($part =~ /^\n?\x01(\w+) ([\w ]*),(.*)/s) { ($commit, @parents) = ($1, split " ", $2); $day = $3 =~ /(\d{4}-\d\d-\d\d)/ ? $1 : "an unknown day" }
+      elsif ($part =~ /^\n?:\d+ (\d+) (\w+) (\w+) (\w)/) { $entry = [$1, $3, $4, $2] }
+      elsif ($part =~ /\S/) { exit $code }
+    }, qw(log -z --raw -m --no-abbrev --no-renames --no-color --no-show-signature --no-ext-diff --no-textconv --ignore-submodules=none --date=short), "--format=%x01%H %P,%cd", @from, "--") }
+  git("\n", sub {}, "rev-parse", "--verify", "HEAD^{commit}");
+  git("\n", sub { row("short", 1) if $_[0] ne "false" }, "rev-parse", "--is-shallow-repository");
+  $code = 4; git("\n", sub { $since = $_[0] }, "rev-parse", "--verify", "$since^{commit}") if $since ne "";
+  $code = 5; my (%names, %seen, %now, %rest, %gone, @all, $modules);
+  versions(sub { my ($mode, $id, $how, $name, $day) = @_;
+    $modules = 1 if $mode eq "160000"; return if $mode eq "160000" || $how eq "D" || $seen{"$id $name"}++;
+    push @{$names{$id}}, $name; push @all, [$id, $name, $day] }, "--all");
+  git("\0", sub { my ($mode, $sort, $id, $name) = $_[0] =~ /^(\d+) (\w+) (\w+)\t(.*)/s or exit $code;
+    $modules = 1 if $sort eq "commit"; return if $sort ne "blob"; $now{$name} = $id;
+    if (!$seen{"$id $name"}++) { push @{$names{$id}}, $name; push @all, [$id, $name, "today"] } }, "ls-tree", "-r", "-z", "--full-tree", "HEAD");
+  # A tag can point at a file directly, and git log does not show that one. This list has everything that the repo keeps.
+  # So it also has each file that we saw before. If not, git broke off without a word.
+  my ($listed, $heard) = (0, 0);
+  git("\n", sub { my ($gone, $id, $name) = $_[0] =~ /^(\??)(\w+)(?: (.*))?/s or return; $listed++ if $names{$id};
+    if ($gone) { $gone{$id} = 1 } elsif (defined $name && !$names{$id}) { $rest{$id} = $name } }, "rev-list", "--objects", "--missing=print", "--all");
+  $listed == keys %names or exit $code;
+  sub ask { open my $list, ">", "$room/ids" or exit $code; print $list map { "$_\n" } @_; close $list or exit $code; open STDIN, "<", "$room/ids" or exit $code }
+  if (%rest) { ask(sort keys %rest); git("\n", sub { my ($id, $sort) = split " ", $_[0]; $heard++; $gone{$id} = 1 if $sort eq "missing"; return if $sort ne "blob";
+    my $name = $rest{$id} eq "" ? "a file behind a tag" : $rest{$id}; push @{$names{$id}}, $name; push @all, [$id, $name, "an unknown day"] }, "cat-file", "--batch-check") }
+  $heard == keys %rest or exit $code;
+
+  my (%lock, %seals, %values, %blocks, %keys, %number, %left, %away); my $most = 2_000_000; $left{$_->[0]} = 1 for @all;
+  sub numbers { [map { $number{$_} //= keys %number } @_] }   # a number needs less memory than a long text
+  ask(sort keys %left); open my $from, "-|", @git, "cat-file", "--batch" or exit $code; binmode $from;
+  while (my $line = <$from>) {
+    my ($id, $sort, $size) = split " ", $line; delete $left{$id};
+    if ($sort ne "blob") { $sort eq "missing" or exit $code; $gone{$id} = 1; next }
+    my $text = ""; $size -= read($from, $text, $size <= $most ? $size : $most / 2) // 0; my ($big, $edge) = (0, substr $text, -200);
+    if ($size) { # a big file. The locks of age are at its start, and those of SOPS at its end. So for the rest, only look if there can be one
+      $big = $text =~ $sign;
+      while ($size > 0) { my $n = read $from, my $more, $size < $most ? $size : $most or last; $size -= $n; $big ||= "$edge$more" =~ $sign; $edge = substr $more, -200 }
+    }
+    exit $code if $size; read $from, my $end, 1;
+    locks($text, @{$names{$id}}); found(other => "a lock in a file over 2 MB") if $big && !$on->{old} && $text !~ /^age-encryption\.org\//;
+    $away{$id} = 1 if $text =~ $pointer; next if !%$on; $lock{$id} = $on;
+    $seals{$id} = numbers(@seals); $keys{$id} = numbers(@keys); $values{$id} = numbers(map { (split /,/)[0] } @seals); $blocks{$id} = numbers(@blocks) if @blocks;
+  }
+  close $from or exit $code; exit $code if %left;
+
+  # ---- What do the locks of the past open? If two versions have one seal in common, or one copy of a key, they have the same inner key.
+  # Then an old lock on one of them opens the other one too, also over several steps. So put them in one group.
+  my (%up, %opens, %last, %old, %before, %again, %then, %later, @steps);
+  if ($since ne "") { # COMMIT: the user says that all passwords changed after this one
+    git("\n", sub { $later{$_[0]} = 1 }, "rev-list", "--ancestry-path", "--all", "^$since");   # the commits that have COMMIT in their past
+    versions(sub { my ($id, $name) = @_[1, 3]; $again{"$id $name"} = 1 if $lock{$id} }, "--all", "^$since");   # an old file can come back, as it was
+    versions(sub { my ($id, $name, $from, $commit) = @_[1, 3, 5, 6]; $before{"$id $name"} = 1 if $lock{$id}; $then{$commit} = 1 if $lock{$id} || $lock{$from} }, $since);
+    versions(sub { my ($id, $name, $from, $commit, $parents) = @_[1, 3, 5, 6, 7]; push @steps, [$commit, $parents, $from, $id, $name] if $lock{$id} || $lock{$from} }, "--date-order", "--all");
+  }
+  sub top { my $t = $_[0]; while (defined $up{$t}) { my $next = $up{$t}; $up{$t} = $up{$next} if defined $up{$next}; $t = $next } $t }
+  sub group { my ($first) = (@{$seals{$_[0]}}, @{$keys{$_[0]}}); defined $first ? top($first) : "none" }
+  for my $id (keys %lock) { my $first = group($id); for (@{$seals{$id}}, @{$keys{$id}}) { my $t = top($_); $up{$t} = $first if $t ne $first } }
+  sub names { join ", ", sort keys %{$_[0]} }
+  for (@all) { my ($id, $name, $day) = @$_; my $has = $lock{$id} or next;
+    for my $age (grep { $has->{$_} } "old", "other") {
+      $opens{group($id)}{$age} = names($has->{$age}) if group($id) ne "none"; $old{$name} = 1;
+      next if $before{"$id $name"} && !$again{"$id $name"};
+      $last{$age}{$name} = [names($has->{$age}), $day] if !$last{$age}{$name} || $day gt $last{$age}{$name}[1];
+    } }
+
+  # ---- With COMMIT, a GOOD needs more: an old lock must not open the inner key of today in a way that the seals do not show.
+  # A new list of keys and all new values can come in one commit. Then not one seal is the same, but the inner key can be.
+  # "sops rotate" shows itself: it makes a new inner key, and each value keeps its random start value (iv). So the same iv in another group
+  # means that this group is newer, and its inner key was new on that day. Without that sign, two versions of a file can have the same inner key.
+  my (%first, %fresh, %beside, %known, %near, %at, %went, %came, %maybe, %held, $time);
+  sub differ { my %iv = map { $_ => 1 } @{$values{$_[0]}}; scalar grep { $iv{$_} } @{$values{$_[1]}} }   # only for versions of two groups
+  while (@steps) { # one commit at a time, and the oldest one first
+    my $commit = $steps[-1][0]; my (@now, %times); push @now, pop @steps while @steps && $steps[-1][0] eq $commit; $time++;
+    $times{$_->[4]}++ for @now; my @new = grep { $lock{$_->[3]} && group($_->[3]) ne "none" } @now;
+    for (@new) { my ($parents, $id) = @$_[1, 3]; my $g = group($id); next if ($first{$g} //= $time) < $time;
+      if (grep { $known{$_} } @{$values{$id}}) { $fresh{$g} = 1 } elsif (!$later{$commit}) { $beside{$g} = 1 }
+      else { push @{$came{"$commit^$_"}}, $g for 1 .. $parents } }
+    # In one commit, an old file can get another name, and another file can take its old name. So its inner key can be in each version that is new there.
+    my $spot = "commit $time"; $near{$spot}{$_} = 1 for grep { $first{$_} == $time && !$fresh{$_} } map { group($_->[3]) } @new;
+    for (@new) { my ($parents, $from, $id, $name) = @$_[1 .. 4]; my $g = group($id); $known{$_} = 1 for @{$values{$id}};
+      next if !$lock{$from} || $times{$name} < $parents;   # a merge that took the file of one parent is not a new step
+      my $h = group($from); next if $h eq "none" || $h eq $g || differ($from, $id); $near{$h}{$spot} = 1;
+      next if $first{$g} == $first{$h} ? $fresh{$g} && $fresh{$h} : $fresh{$first{$g} > $first{$h} ? $g : $h};
+      $near{$g}{$h} = $near{$h}{$g} = 1 }
+    for (@now) { $went{$_->[4]}{$then{$commit} ? "then" : "later"} = 1 if $lock{$_->[2]} && !$lock{$_->[3]} }
+  }
+  # An old file can stay for a while after COMMIT. So a new file can be a copy of each file that was there just before it.
+  for my $there (sort keys %came) { git("\0", sub { my ($id) = $_[0] =~ /^\d+ blob (\w+)\t/ or return;
+    if ($lock{$id}) { $near{group($id)}{$_} = 1 for @{$came{$there}} } }, "ls-tree", "-r", "-z", "--full-tree", $there) }
+  if ($since ne "") {
+    my (%old_group, @groups);
+    for (@all) { my ($id, $name) = @$_; next if !$lock{$id}; my $g = group($id);
+      $went{$name}{later} = 1 if !$went{$name} && !($now{$name} && $lock{$now{$name}});   # only another branch or a tag has it
+      next if $g eq "none"; $at{$g}{$name} = 1; $old_group{$g} = 1 if $before{"$id $name"} }
+    # A file that went away can come back with another name. So its inner key can be in each file that came with it or after it,
+    # but not if it went away before COMMIT and the other file came after that.
+    @groups = grep { !$fresh{$_} && !$opens{$_} } keys %at; my @todo = grep { $at{$_} } keys %opens;
+    # Somebody can also copy an old file and change all of the copy in the same commit. Git does not show that. So before COMMIT, and on a branch
+    # beside it, the inner key of the first old file can be in each file that came with it or after it.
+    my ($oldest) = sort { $a <=> $b } map { $first{$_} // 0 } @todo;
+    # Git does not show when a file behind a tag came, so that one can be a copy too.
+    push @todo, grep { !$opens{$_} && !$maybe{$_}++ } (grep { !$fresh{$_} && $first{$_} >= $oldest } keys %beside), grep { !defined $first{$_} } keys %at if @todo;
+    while (defined(my $g = shift @todo)) { my @next = keys %{$near{$g} || {}};
+      for my $name (grep { $went{$_} } keys %{$at{$g}}) { @groups = grep { !$maybe{$_} } @groups;
+        push @next, grep { ($first{$_} // 0) >= ($first{$g} // 0) && ($went{$name}{later} || $old_group{$_} || $at{$_}{$name}) } @groups }
+      for (@next) { push @todo, $_ if !$opens{$_} && !$maybe{$_}++ }
+    } }
+  # Did each value change since COMMIT, and after "sops rotate"? If one did not, it keeps its iv.
+  sub parts { my ($id) = @_; ($id, map { "value $_" } @{$values{$id}}, @{$blocks{$id} || []}) }
+  my $away = grep { $went{$_} } keys %old;
+  for (@all) { my ($id, $name) = @$_; next if !$lock{$id}; my $g = group($id); my @its = parts($id);
+    if ($before{"$id $name"}) { $held{$old{$name} ? "kept" : "moved"}{$_} = 1 for @its }
+    if ($opens{$g} || $maybe{$g}) { $held{early}{$_} = 1 for @its } }
+  my @today = map { [$now{$_}, $_] } sort keys %now;
+  # With COMMIT, another branch can still have the old inner key or an old password. So also judge the last version of each file there.
+  # An old lock there already gets the line "was" or "left", so this is only about files with new locks.
+  my %other; for (@all) { my ($id, $name) = @$_; my $has = $lock{$id};
+    $other{"$id $name"} = 1 if $since ne "" && $has && !$has->{old} && !$has->{other} && ($now{$name} // "") ne $id && !($before{"$id $name"} && !$again{"$id $name"}) }
+  # A merge can keep the file of this branch. Then the other branch still has its own one, also after the merge. But if the merge took that file,
+  # it is an older version of ours. A tag does not move, so the ones behind us are history too.
+  if (%other) { my (%merged, %ours); git("\n", sub { $merged{$_[0]} = 0 }, "for-each-ref", "--no-merged=HEAD", "--format=%(refname)");
+    git("\n", sub { $merged{$_[0]} = 1 }, "for-each-ref", "--merged=HEAD", "--format=%(refname)", "refs/heads", "refs/remotes");
+    versions(sub { $ours{"$_[1] $_[3]"} = 1 }, "--first-parent", "HEAD");
+    for my $tip (sort keys %merged) { (my $where = $tip) =~ s{^refs/(?:heads|tags|remotes)/}{};
+      git("\0", sub { my ($id, $name) = $_[0] =~ /^\d+ blob (\w+)\t(.*)/s or return;
+        push @today, [$id, $name, "$name on $where"] if !($merged{$tip} && $ours{"$id $name"}) && delete $other{"$id $name"} }, "ls-tree", "-r", "-z", "--full-tree", $tip) }
+    push @today, map { [@$_[0, 1], $_->[1]] } grep { exists $rest{$_->[0]} && delete $other{"$_->[0] $_->[1]"} } @all }
+  for (@today) {
+    my ($id, $name, $place) = @$_; my $has = $lock{$id} or next; my $g = group($id); my $past = $opens{$g} || {}; my $here = $place // $name;
+    my ($was, $unsure) = map { $place ? undef : $last{$_}{$name} } "old", "other"; my $all = names({%{$has->{new} || {}}, %{$has->{other} || {}}});
+    my ($kept, $early, $moved) = map { my $held = $held{$_}; scalar grep { $held->{$_} } parts($id) } qw(kept early moved);
+    my $also = $has->{other} ? "-other" : "";   # we cannot judge the lock of today either
+    if ($has->{old}) { row("old", $here, names($has->{old})) }
+    elsif ($past->{old}) { row("same$also", $here, $past->{old}) }
+    elsif ($maybe{$g}) { row("rotate", $here, $all) }
+    elsif ($kept || $moved && $old{$name}) { row("kept", $here, $all) }   # also if somebody copied another file over it
+    elsif ($was) { row("was$also", $here, @$was) }
+    elsif ($has->{other}) { row("other", $here, names($has->{other})) }
+    elsif ($past->{other} || $unsure) { row("unsure", $here, $past->{other} || $unsure->[0]) }
+    elsif ($since ne "" && $early) { row("early", $here, $all) }
+    elsif ($moved && $away) { row("moved", $here, $all) }
+    elsif (!$place) { row("good", $here, $all) }
+  }
+  for my $age ("old", "other") { for (sort keys %{$last{$age}}) {
+    next if $now{$_} && $lock{$now{$_}} || $age eq "other" && $last{old}{$_}; row($age eq "old" ? "left" : "lost", $_, @{$last{$age}{$_}}) } }
+  my %late = map { $_ => 1 } map { @$_ } values %came; my $late = grep { $lock{$_} && $late{group($_)} } values %now;
+  row("came", $late) if $late && %opens; row("gone", scalar keys %gone) if %gone; row("modules", 1) if $modules;
+  my %far = map { $_ => 1 } map { @{$names{$_}} } keys %away; row("lfs", scalar keys %far);
+  git("\n", sub { row("remote", $_[0]) }, "remote"); row("end", 1); close STDOUT or exit $code'
+
+# Which locked files in a git repo can a quantum computer open later?
+check_repo() { # [DIR [COMMIT]]
+  dir=${1:-.} since=${2:-}
+  case "$dir $since" in *://*) cannot "give me a folder, not an address." "If the repo is on a server, clone it first.";; esac   # it can have a token
+  case $since in -*) cannot "\"${since%%=*}\" is not a commit.";; esac
+  perl -e 1 2>/dev/null || cannot "I need Perl to read a git repo."
+  command -v git >/dev/null 2>&1 || cannot "this computer has no git."
+  case $(uname):$(command -v git) in Darwin:/usr/bin/git) xcode-select -p >/dev/null 2>&1 || cannot "this computer has no git.";; esac
+  echo "The locked files in this git repo, and in its history:"; echo
+  perl -e "$locked_files" -- "$dir" "$since" "$tmp" >"$tmp/locked" 2>"$tmp/why"
+  case $? in
+    0) [ "$(sed -n '$p' "$tmp/locked" 2>/dev/null | cut -c 1-3)" = end ] || cannot "I cannot write to $tmp. Is the disk full?"; set --;;
+    3) set -- "I cannot read a git repo with a commit in \"$(typed "$dir")\".";;
+    4) cannot "this repo does not have the commit $(typed "$since").";;
+    *) set -- "I could not read every file of this repo." "Make a full clone, and run this again.";;
+  esac
+  [ $# = 0 ] || { why=$(sed -n -e 's/^fatal: //p' -e 's/^error: //p' "$tmp/why" | first_line); cannot "$@" ${why:+"git says: $why"}; }
+  all=0 lines=0 old=0 same=0 rotate=0 kept=0 early=0 moved=0 was=0 unsure=0 mixed=0 public='' came=0 gone=0 short='' subs='' lfs=0 remote='' tab=$(printf '\t')   # zsh has its own "modules"
+  while IFS=$tab read -r kind name lock day; do
+    answer=STOP today="new lock, but"
+    case $kind in *-other) kind=${kind%-other} today="I cannot judge its lock of today, and" mixed=$((mixed + 1));; esac
+    case $kind in
+      old) answer=BAD old=$((old + 1)) text="old lock, $lock"; case $name in *.age) public=yes;; esac;;
+      same) answer=BAD old=$((old + 1)) same=$((same + 1)) text="$today git history has its inner key under $lock";;
+      rotate) rotate=$((rotate + 1)) text="new lock, but I cannot see that you ran sops rotate";;
+      kept) kept=$((kept + 1)) text="it still has a value from before that commit";;
+      early) early=$((early + 1)) text="it has a value from before you ran sops rotate";;
+      moved) moved=$((moved + 1)) text="it has a value from before that commit, and an old file that went away can have it too";;
+      was) was=$((was + 1)) text="$today git history has it with $lock ($day)";;
+      left) was=$((was + 1)) all=$((all - 1)) text="not locked here now, but git history has it with $lock ($day)";;
+      other) unsure=$((unsure + 1)) text="I cannot judge its lock: $lock";;
+      unsure) unsure=$((unsure + 1)) text="I cannot judge its lock in git history: $lock";;
+      lost) unsure=$((unsure + 1)) all=$((all - 1)) text="not locked here now, and I cannot judge its lock in git history: $lock";;
+      good) answer=GOOD; case $lock in ML-KEM*) text="new lock, $lock";; *) text=$lock;; esac;;
+      came) came=$name; continue;; gone) gone=$name; continue;; short) short=yes; continue;; modules) subs=yes; continue;; lfs) lfs=$name; continue;; remote) [ "$remote" = origin ] || remote=$name; continue;; *) continue;;
+    esac
+    all=$((all + 1)) lines=$((lines + 1)); printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '; printf '  %s\n' "$name: $text"
+  done <"$tmp/locked"
+  [ $lines = 0 ] || echo
+  if [ $old -gt 0 ]; then
+    more=$((rotate + kept + early + moved + was + unsure))
+    [ $more = 0 ] || set -- "I could not judge $more more."
+    [ $same = 0 ] || set -- "$@" "SOPS seals the values with an inner key, and a new list of keys does not" "change that one. So the old lock in git history still opens the file."
+    set -- "$@" "Somebody can copy this repo now. A quantum computer can open $([ $old = 1 ] && echo it || echo them) later."
+    [ -z "$public" ] || set -- "$@" "For an .age file, it also needs your public key."
+    bad "an old lock opens $old of $all locked files here." "$@" "Repair it in this order: move to a new key. For SOPS, run sops rotate." "Then change the passwords, because the old versions stay open." "Fixes: $fixes"
+  fi
+  [ $rotate = 0 ] || set -- "$@" "I cannot see that you ran sops rotate for $rotate of $all locked files." \
+    "If you did not, the old lock in git history still opens the file. Run it now," "and commit. Then change the passwords, commit, and give me the first commit."
+  [ $kept = 0 ] || set -- "$@" "$kept of $all locked files still have a value from before that commit." "Git history can have the same value with an old lock. Change each password," "or check that the value is not a secret. SOPS locks comments too."
+  [ $early = 0 ] || set -- "$@" "$early of $all locked files have a value from before you ran sops rotate." "The old lock in git history still opens that value. Change it again."
+  [ $moved = 0 ] || set -- "$@" "$moved of $all locked files have a value from before that commit." "A file with an old lock went away, and it can have the same password." "Change each password, or check that the old file had other ones."
+  [ $was = 0 ] || set -- "$@" "an old lock opens $was file$([ $was = 1 ] || echo s) in git history." "Those versions stay open. For SOPS, run sops rotate first, and then" \
+    "change the passwords. One that you changed before sops rotate is still open." "When all is done, give me the last commit before that:" "  sh peek.sh repo DIR COMMIT"
+  unsure=$((unsure + mixed)); [ $unsure = 0 ] || set -- "$@" "I cannot judge the lock of $unsure file$([ $unsure = 1 ] || echo s)."
+  [ "$gone" = 0 ] || set -- "$@" "this clone does not have $gone of the old files. Make a full clone."
+  [ -z "$short" ] || set -- "$@" "this clone does not have the full history. Run: git fetch --unshallow"
+  [ -z "$subs" ] || set -- "$@" "I did not read the submodules of this repo. Check each one on its own."
+  [ $lines -gt 0 ] || set -- "I did not find a locked file." "I know SOPS, age, Sealed Secrets, eyaml, dotenvx and ejson." "$@"
+  [ $# = 0 ] || cannot "$@"
+  set -- "I read only what is in a commit. I know SOPS, age, Sealed Secrets," "eyaml, dotenvx and ejson."
+  [ -z "$since" ] || set -- "$@" "I cannot see if each new value is also a new password. If one is not," "an old lock in git history still opens it."
+  [ "$came" = 0 ] || set -- "$@" "$came of these files came after that commit. If one began as a copy of an" "old version from git history, run sops rotate for it."
+  [ "$lfs" = 0 ] || set -- "$@" "This repo keeps $lfs file$([ "$lfs" = 1 ] || echo s) in Git LFS, and I did not read $([ "$lfs" = 1 ] && echo it || echo them)."
+  case $remote in -*|*[!A-Za-z0-9._/+-]*) remote=REMOTE;; esac   # somebody else can choose this name, and git can take it as an option
+  [ -z "$remote" ] || set -- "$@" "Other branches and pull requests can have more. Get them, and run this again:" "  git fetch $remote '+refs/*:refs/remotes/all/*'"
+  good "$([ $all = 1 ] && echo "the one locked file here has" || echo "all $all locked files here have") only new locks, $([ "$since" ] && echo since that commit || echo also in git history)." "$@"
 }
 
 # Stop what still runs, and remove our folder. A helper can write its last line into it at the same moment, so try again.
@@ -1056,13 +1658,13 @@ main() {
   case $wait in ''|0*|*[!0-9]*|?????*) cannot "PEEK_WAIT must be a number of seconds, and less than 10000.";; esac
   for tool in awk od mkdir mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
   has_perl=; if perl -MIO::Socket::IP -e 1 2>/dev/null; then has_perl=yes; fi
-  [ "$has_perl" ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
+  [ "$has_perl" ] || [ "${1:-}" = repo ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
   # Choose the name first. Then a Control-C cannot leave a folder that we do not know.
   # The same Control-C can also arrive twice, and the second one must not stop the cleanup.
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
   tmp=${TMPDIR:-/tmp}/peek.$(hex -N8 /dev/urandom)
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
-  image='' box='' gentle='' proxy='' platform='' csv='' lost='' family=any
+  image='' box='' gentle='' proxy='' platform='' csv='' lost='' start='' addresses='' reached='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
   [ $# -gt 0 ] || check_computer
   case $1 in
@@ -1081,13 +1683,17 @@ main() {
     image) shift; [ $# -gt 0 ] || cannot "give me the name of an image."; check_image "$@";;
     server) shift; [ $# -gt 0 ] || cannot "give me a server, for example: sh peek.sh server example.com"; check_servers "$@";;
     ssh) shift; [ $# -gt 0 ] || cannot "give me a host, for example: sh peek.sh ssh github.com"; check_ssh "$@";;
+    repo) shift; [ $# -le 2 ] || cannot "give me one folder and one commit, for example: sh peek.sh repo . 1a2b3c4"; check_repo "$@";;
     help|-h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "$0" 2>/dev/null; exit 0;;
-    -*) cannot "I do not know \"$1\"." "For help: sh peek.sh help";;
+    -*) cannot "I do not know \"${1%%=*}\"." "For help: sh peek.sh help";;   # after the "=", it can have a password
     *.*|*:*|localhost)   # a word with a dot is a server, but not if it is a file
-      for one; do case $one in *://*) continue;; ./*|/*|../*) ;; *) [ -e "$one" ] || continue;; esac
+      for one; do
+        case $one in *://*) continue;; ./*|/*|../*) ;; *) [ -e "$one" ] || continue;; esac
+        # With an "@" in one of the words, each word can be a part of a password. So do not show it.
+        case $* in *@*) [ -e "$one" ] || continue; cannot "one of these words is a file." "To run it: sh peek.sh run FILE";; esac
         cannot "$one is a file." "To run it: sh peek.sh run $one" "To check each line in it: sh peek.sh list $one"; done
       check_servers "$@";;
-    *) cannot "I do not know \"$1\"." "For help: sh peek.sh help";;
+    *) cannot "I do not know \"${1%%=*}\"." "For help: sh peek.sh help";;
   esac
 }
 main "$@"

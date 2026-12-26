@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t my-app .
-      - uses: xmpuspus/peek-quantum@v0.3.1
+      - uses: xmpuspus/peek-quantum@v0.4.0
         with:
           image: my-app
           run: python -c "import requests; requests.get('https://example.com')"
@@ -26,7 +26,7 @@ Leave out `run` to check the tools in the image, such as `python3` or `curl`. Th
 With `all`, a command runs to its end, and you see the connections that it makes:
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.3.1
+      - uses: xmpuspus/peek-quantum@v0.4.0
         with:
           all: npm ci
 ```
@@ -35,7 +35,7 @@ With `all`, a command runs to its end, and you see the connections that it makes
 
 The answers are in the log, and on the summary page of the run.
 
-A tag such as `v0.3.1` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
+A tag such as `v0.4.0` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
 
 ## Any build system can run the file
 
@@ -66,6 +66,7 @@ Put one check on each line of a file, for example `locks.txt`:
 # our servers
 server example.com
 server db.example.com:8443
+server postgres://db.example.com
 image my-app:latest
 ssh git@github.com
 
@@ -88,8 +89,9 @@ sh peek.sh csv locks.txt > locks.csv
 - A line with `until` stays in the table as BAD. It fails the build only after that day.
 - `until` does not accept a STOP. If a server goes away, you notice it.
 - A list does not start your commands. Use `run` or `all` for them.
+- Do not write passwords into the list. If an address has one, the table does not show it.
 
-The UK's cyber agency asks organisations to [find what they must change by 2028](https://www.ncsc.gov.uk/guidance/pqc-migration-timelines). Such a list can help for TLS and SSH. It does not find stored files, signatures or VPNs, and a GOOD does not prove that you follow a rule.
+The UK's cyber agency asks organisations to [find what they must change by 2028](https://www.ncsc.gov.uk/guidance/pqc-migration-timelines). Such a list can help for TLS and SSH. It does not find stored files, signatures or VPNs. For locked files in git, use [a job of its own](repo.md#in-a-build-get-the-whole-history-first). A list does not check them, and a GOOD does not prove that you follow a rule.
 
 ## A daily job checks your list
 
@@ -104,12 +106,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: xmpuspus/peek-quantum@v0.3.1
+      - uses: xmpuspus/peek-quantum@v0.4.0
         with:
           list: locks.txt
 ```
 
-For a few servers, write `server: example.com api.example.com` in place of the list.
+For a few servers, write `server: example.com api.example.com` in place of the list. Leave out the password of an address, because GitHub shows the inputs of a step in the log. It hides only [secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets).
 
 ## Slow programs need more time
 
