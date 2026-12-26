@@ -2,7 +2,7 @@
 
 **Find the connections that somebody can record today and open later.**
 
-One shell file checks your servers, your Docker images, your SSH, and the connections that a command makes. The command can be `npm install` or an AI coding agent. You see which connections still use encryption that a large quantum computer could open. You do not install anything.
+One shell file checks your servers, your Docker images, your SSH, and the connections that a command makes. The command can be `npm install` or an AI coding agent. You see which connections still use encryption that a large quantum computer could open. It also finds locked password files in a git repo with the same problem. You do not install anything.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/xmpuspus/peek-quantum/main/peek.sh
@@ -77,7 +77,7 @@ sh peek.sh fix Dockerfile
 
 ![The script finds two old images in a Dockerfile, tries newer ones, and prints the lines to change.](assets/fix.gif)
 
-It does not change your file. It also shows other lines that still belong to the old system. A newer image can change more than the lock, so run your tests.
+It does not change your file. It also gives the numbers of other lines that can belong to the old system. A newer image can change more than the lock, so run your tests.
 
 Often, one word is enough. We checked 44 official Docker images of seven languages on 23 December 2026. In 17 of them, the language still uses an old lock:
 
@@ -93,25 +93,71 @@ Often, one word is enough. We checked 44 official Docker images of seven languag
 
 This table is about the language in the image, and not about your app. For example, a Go app can keep the old lock because of [one line in its `go.mod`](docs/fixes.md#nodejs-and-go-need-a-newer-version). [See all results and how we counted](survey/README.md).
 
-## One file has eight checks
+## Your database can use an old lock, or no lock
+
+Give the script the address that your app uses:
+
+```sh
+sh peek.sh server postgres://db.example.com/app
+```
+
+```
+BAD: db.example.com:5432 accepts only old locks, such as X25519.
+  Somebody can record it now, and a quantum computer
+  can open it later.
+  Only its owner can change that.
+  If it is yours, use PostgreSQL 18 or newer with OpenSSL 3.5.
+  Set this, and reload it:
+    ssl_groups = 'X25519MLKEM768:X25519:prime256v1'
+  With an older OpenSSL, the server cannot start again with that line.
+```
+
+On 25 December 2026, this was the answer for the official PostgreSQL 18 image with a certificate. Without one, that image does not encrypt at all, and the answer is BAD too. [See what we tried](docs/fixes.md#postgresql-needs-one-line-and-mysql-needs-version-267).
+
+It also works with `mysql://`, `mariadb://`, `smtp://` and `imap://`. The script does not log in, and it does not show the password of an address.
+
+A GOOD here is about the server only. Your app can still use an old lock, or no lock.
+
+## A password in git can stay open to an old key
+
+Some teams keep passwords in git, in **locked files**. A tool such as SOPS or age encrypts the file, and only people with a key can open it. Somebody can copy the repo today, and open such a file when a large quantum computer exists.
+
+```sh
+sh peek.sh repo
+```
+
+![A repo has a new key. The answer is BAD, because git history has the inner key under the old one. After sops rotate and a new password, the answer is GOOD for the versions since that repair.](assets/repo.gif)
+
+After a repair, give it the last commit before the new passwords, for example `sh peek.sh repo . 1a2b3c4`. Without that, the old versions in git history still give STOP.
+
+This reads each version of each file in the repo, also from old commits. It does not need your key, and it does not send anything.
+
+**With SOPS, a new key is not enough.** SOPS seals the values with an inner key. `sops updatekeys` changes who gets that inner key, but the inner key stays the same. Git history still has a copy of it under the old key.
+
+We tried it. With that copy, the old key also opened passwords that we changed later. So run `sops rotate` first, and then change the passwords. [See the test and each step](docs/repo.md).
+
+A GOOD is about the commits in this copy of the repo. An old version can still be in another branch, or on the computer of somebody else.
+
+## One file has nine checks
 
 | You want to check | Command |
 |---|---|
 | The tools on this computer. This works offline | `sh peek.sh` |
-| One or more servers | `sh peek.sh example.com db.example.com:8443` |
+| One or more servers, also databases and mail | `sh peek.sh example.com postgres://db.example.com` |
 | The first connection of a command. It stops before it sends data | `sh peek.sh run python app.py` |
 | The connections of a whole command. It runs to its end | `sh peek.sh all npm install` |
 | The tools in a container image, or a command in it | `sh peek.sh image my-app python app.py` |
 | The images in a Dockerfile, with a tested fix | `sh peek.sh fix Dockerfile` |
 | Your SSH settings with a server. `git push` can use them too | `sh peek.sh ssh github.com` |
+| The locked files in a git repo, also in its history | `sh peek.sh repo` |
 | [A list of servers and images](docs/ci.md#one-list-checks-all-your-servers-and-images), for a dated record. Write `csv` in place of `list` to get a table for a spreadsheet | `sh peek.sh list all.txt` |
 
 ## It says GOOD, BAD or STOP
 
 | Answer | What it means | Exit code |
 |---|---|---|
-| GOOD | The connection uses the new lock, or this side is ready for it. | 0 |
-| BAD | The connection uses an old lock, or does not have one. It also says which side to fix. | 1 |
+| GOOD | The connection uses the new lock, or this side is ready for it. In a repo, an old lock does not open any locked file that it found. | 0 |
+| BAD | The connection uses an old lock, or does not have one. It also says which side to fix. In a repo, an old lock opens a file of today. | 1 |
 | STOP | The script could not tell. For example, the server did not answer, or one of your tools did not connect. | 2 |
 
 ## Fixes
@@ -125,6 +171,8 @@ This table is about the language in the image, and not about your app. For examp
 | `curl`, `python3` or `ruby` on a Mac | Install a newer one, for example with Homebrew |
 | `java`, `node` or `go` | Use Java 25, Node.js 22 or Go 1.24, or a newer version |
 | Your own server | Use OpenSSL 3.5 for HTTPS and OpenSSH 9.9 for SSH, or a newer version |
+| Your own database | PostgreSQL 18 needs OpenSSL 3.5 and [one line](docs/fixes.md#postgresql-needs-one-line-and-mysql-needs-version-267). For MySQL, use version 26.7 or newer |
+| A locked file in git | [A new key, then `sops rotate`, then new passwords](docs/repo.md#repair-it-in-this-order-new-key-sops-rotate-new-passwords) |
 | Somebody else's server | Only its owner can change it |
 
 [The page with fixes](docs/fixes.md) has the exact lines, and what we tested.
@@ -154,7 +202,7 @@ sh peek.sh run ./my-app --url https://PEEK/
 An update of a base image can bring the old lock back, and your app does not notice it. This job does:
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.3.1
+- uses: xmpuspus/peek-quantum@v0.4.0
   with:
     image: my-app:latest
     run: python -c "import requests; requests.get('https://example.com')"
@@ -186,14 +234,15 @@ The checks run on your own computer, and not on a server of ours. The MCP server
 | Did `all` see every connection? | Not always. It shows most programs that go around it. A very short connection, some HTTP/3, or a service such as Docker can escape |
 | Does it stop hackers? | No. We looked at [20 real attacks](https://github.com/xmpuspus/paste-quantum/blob/main/docs/attacks.md), and this check would not have stopped one of them |
 | Is the certificate of the server ready for quantum computers? | No. A recording does not help an attacker there |
-| Does a browser use HTTP/3? Is a VPN safe? Is a stored file safe? | No |
+| Is a stored file safe? | Only for [locked files that it knows](docs/repo.md#it-knows-six-kinds-of-locked-files), in a git repo |
+| Does a browser use HTTP/3? Is a VPN safe? | No |
 | Does a GOOD fulfil a rule such as CNSA 2.0? | No. That one asks for a larger size of the new lock |
 
 ## It runs where sh runs
 
 You need `sh`, the usual small tools such as `awk` and `od`, and Perl or `nc`. They come with macOS, Ubuntu, Debian and Alpine. The Debian images for Python and Node.js have them too. On Fedora, run `dnf install nmap-ncat` first.
 
-`all` needs Perl. For images, you need Docker or Podman. The script does not run on Windows without a Linux shell.
+`all` and the check of a database or a mail server need Perl. `repo` needs Perl and git. For images, you need Docker or Podman. The script does not run on Windows without a Linux shell.
 
 ## Other tools do more, and they need more
 
@@ -209,7 +258,8 @@ This project is one file that you can read and paste. It answers in plain words,
 - We compared `all` with a packet recorder on 20 real commands. [Both saw the same 205 connections](tests/recorder.txt). In 2 of the commands, the recorder saw more, and `all` warned each time.
 - A second reader, written in Python, agrees on 1,200 damaged messages.
 - Servers that hang, answer in pieces, or pick a lock that your program did not offer do not get GOOD.
-- All tests run on macOS and Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).
+- `repo` gives the right answer for real files of SOPS, age and gpg. It also does so for repos that hide a file or try to start a program.
+- The Python tests run on macOS and Ubuntu. The tests with real database and mail servers run only on Ubuntu. A short version runs on Debian, Fedora and Alpine. [Here is what each one proves](tests/README.md).
 
 ```sh
 python3 -m unittest
@@ -221,7 +271,7 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 ## Questions
 
-**Is a BAD connection unsafe today?** Not as far as the public knows. The risk is a recording that somebody keeps for years.
+**Is a BAD connection unsafe today?** With an old lock, not as far as the public knows. The risk is a recording that somebody keeps for years. Without any lock, yes: anybody on the way can read it now. The answer tells you if that is the case.
 
 **Does anybody really record traffic for this?** We did not find public proof. So ask how long your data must stay secret. If the answer is "ten years", look at [the fixes](docs/fixes.md). Many of them are one line.
 
@@ -231,7 +281,7 @@ If you find a wrong answer, [open an issue](https://github.com/xmpuspus/peek-qua
 
 **Why does ssh warn me about this?** OpenSSH 10.1 and newer say "connection is not using a post-quantum key exchange algorithm" for an old lock. Run `sh peek.sh ssh HOST` with that host. You see which side must change, and the line for your settings if it is yours.
 
-**What does the script send?** `sh peek.sh` alone does not send anything to the internet. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. If it offers only old locks to a server, the script then sends that server a first message of its own. The script also downloads container images that you do not have.
+**What does the script send?** `sh peek.sh` alone does not send anything to the internet, and `sh peek.sh repo` does not either. The other checks send the first message of a connection to the servers that you give. With `all`, your command sends what it always sends. If it offers only old locks to a server, the script then sends that server a first message of its own. The script also downloads container images that you do not have.
 
 **What if I am behind a company proxy?** If `HTTPS_PROXY` is set, the script cannot follow your program to the server. With `run`, it checks only your side, and it does not say GOOD. With `all`, the answer is STOP. Some networks open your traffic without such a setting. There, you see the lock between you and that network device.
 

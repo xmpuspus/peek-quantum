@@ -8,6 +8,7 @@ import unittest
 import zipfile
 
 from tests.helpers import NEW, OLD, PEEK, ROOT, Case, picks, serve
+from tests.test_databases import postgres
 
 SERVER = ROOT / "mcp/server.pl"
 MODERN = {"io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {}}
@@ -57,6 +58,33 @@ class Mcp(Case):
                 self.assertEqual((result["isError"], result["structuredContent"]["answer"]), (False, word))
                 self.assertIn(f"{word}: ", result["content"][0]["text"])
                 self.assertIn("GOOD does not mean that the service is safe", result["content"][0]["text"])
+                self.assertIn("BAD without a lock does: anybody on the way can read it now.", result["content"][0]["text"])
+
+    def test_a_database(self):
+        with serve(postgres(picks(NEW, OLD))) as new, serve(postgres(word=b"N")) as none:
+            for server, word, text in (
+                (f"postgres://{new}", "GOOD", "Your app can still use an old lock, or no lock."),
+                (f"postgresql+asyncpg://{none}", "BAD", "does not encrypt."),
+                (f"mongodb://{new}", "STOP", "I do not know that kind of server."),
+            ):
+                result = self.call("check_servers", servers=[server])
+                self.assertEqual((result["isError"], result["structuredContent"]["answer"]), (False, word))
+                self.assertIn(text, result["content"][0]["text"])
+            # An assistant can copy the whole address of an app. The answer must not repeat its password, and must not use it.
+            for server in (
+                f"postgres://me:Made-Up@{new}/app",
+                f"postgres://me:Made/Up@{new}/app",
+                f"postgres://{new}/app?password=Made-Up",
+                f"postgres://{new}?password=Made-Up",
+                f"me:Made-Up@{new}",
+                "postgres://me:Made-Up",
+                f"https://Made-Up@{new}",
+            ):
+                with self.subTest(server):
+                    result = self.call("check_servers", servers=[new, server])
+                    self.assertTrue(result["isError"])
+                    self.assertNotRegex(json.dumps(result), "Made|Up@")
+                    self.assertIn("Leave out the user, the password", result["content"][0]["text"])
 
     def test_the_words_and_the_end_of_the_script(self):
         # Another script takes the place of peek.sh, so that we see its words and decide how it ends.

@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.4.0
+
+New checks:
+
+- `sh peek.sh server postgres://db.example.com/app` checks a database. It also works for MySQL, MariaDB and mail servers (`smtp://` and `imap://`), and with the addresses that apps use.
+- If such a server does not encrypt, the answer is BAD, and it comes at once.
+- The page with fixes has the line for PostgreSQL, and the versions of MySQL and MariaDB that we tried.
+- The MCP server can check databases and mail servers too.
+- `sh peek.sh repo` finds the locked files in a git repo that an old lock opens, also in git history. It knows SOPS, age, Sealed Secrets, eyaml, dotenvx and ejson.
+- The page about that check shows a test with real files. After `sops updatekeys` alone, the old key still opens a password that you change later.
+
+Repaired:
+
+- Before, `sh peek.sh server postgres://db.example.com/app` checked the web server of `db.example.com`, and it could say GOOD. For a kind of server that the script does not know, the answer is STOP now.
+- That is also the answer for `rediss://` and `amqps://`. Give only the name and the port of such a server, for example `redis.example.com:6380`.
+- The table of `csv` repeated a password from an address. Now no answer of a check repeats one. The table shows the kind of server, its name and its port.
+- If another program printed an address with a token, or a setting such as `password=`, the answer of `run` repeated it. Now it shows only the server of an address, and `...` after such a setting.
+- `fix` printed whole lines of the Dockerfile, and such a line can have a token. Now it shows only the lines that change, without their commands. For other lines, it gives the number and the old name.
+- If a password had a space, the Action took a part of it for the name of a server. It connected to that name and showed it in the log. Now the answer is STOP, and it does not show the words. GitHub itself still shows the inputs of a step in the log.
+- If a server name has several IPv4 or IPv6 addresses, the script checked only the first one of each kind. Now it checks each one, at most 16.
+- On Linux, the script cut a port above 65535 to a smaller number, so the answer was about another port. Now such a port gets STOP.
+- If a Dockerfile had quotes in `--platform="linux/amd64"`, `fix` checked the image for your own computer. Now it checks the platform of that line.
+- The words "accepts only an old lock, P-256" were not clear, because such a server can also have other old locks. Now the answer says "accepts only old locks, such as P-256".
+- On a busy Mac, a check sometimes waited without an end, and you had to stop it.
+- On a busy computer, the check of a server sometimes printed a stray line, such as "od: No such file or directory". The answer was still right.
+
 ## 0.3.1
 
 - On many company computers, `git`, `curl`, `wget` or `kubectl` has a proxy in its own settings. The check of the tools, on this computer and in an image, works there now. Before, the tool asked that proxy, and the answer was STOP.

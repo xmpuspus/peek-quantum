@@ -1,11 +1,11 @@
 #!/bin/sh
-# Records the terminal demos for the README. Needs vhs, ttyd, ffmpeg, gifsicle and Docker.
-#   sh demo/record.sh           both
+# Records the terminal demos for the README. Needs vhs, ttyd, ffmpeg and gifsicle. "fix" also needs Docker, and "repo" needs sops and age.
+#   sh demo/record.sh           all of them
 #   sh demo/record.sh hero      one of them
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p tmp assets
-[ $# -gt 0 ] || set -- hero fix
+[ $# -gt 0 ] || set -- hero fix repo
 for name in "$@"; do
   vhs "demo/$name.tape" >/dev/null
   ffmpeg -v error -y -i "tmp/$name.mp4" -vf "fps=12,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none" "tmp/$name.gif"

@@ -14,7 +14,7 @@ inputs:
     description: "A container image. With run, the command runs inside this image. Without run, we check the tools in it."
     default: ""
   server:
-    description: "One or more servers with a space between them, for example: example.com api.example.com:8443"
+    description: "One or more servers with a space between them, for example: example.com api.example.com:8443 postgres://db.example.com. Do not give a password."
     default: ""
   list:
     description: "A file with one check on each line, for example: server example.com"

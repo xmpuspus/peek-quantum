@@ -114,7 +114,7 @@ class Docs(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", r["digest"]) for r in rows))
 
     def test_commands_have_the_right_form(self):
-        known = {"run", "all", "image", "fix", "server", "ssh", "list", "csv"}
+        known = {"run", "all", "image", "fix", "server", "ssh", "repo", "list", "csv"}
         seen = set()
         for page in PAGES:
             for text in blocks(page, "sh", ""):
@@ -124,7 +124,7 @@ class Docs(unittest.TestCase):
                         words.insert(0, "server")
                     if words:
                         self.assertIn(words[0], known, f"{page.name}: {line}")
-                        self.assertGreater(len(words), 1, line)
+                        self.assertGreater(len(words), words[0] != "repo", line)  # "repo" alone takes this folder
                         seen.add(words[0])
         self.assertEqual(seen, known)
         usage = re.findall(r"^#   sh peek\.sh (\w+)", PEEK.read_text(), re.M)
@@ -144,6 +144,29 @@ class Docs(unittest.TestCase):
         page = (ROOT / "docs/how-it-works.md").read_text()
         for number, name in re.findall(r"^\| `(\w{4})` \| (\w+) \|$", page, re.M):
             self.assertIn(f"{number}) echo {name};;", script)
+
+    def test_the_line_for_postgres(self):
+        [line] = {text.strip() for text in blocks(ROOT / "docs/fixes.md", "") if text.startswith("ssl_groups")}
+        self.assertIn(line, PEEK.read_text())
+        [example] = [text for text in blocks(ROOT / "README.md", "") if text.startswith("BAD: db.example.com")]
+        self.assertIn(line, example)
+        self.assertIn("MySQL 26.7 or newer", PEEK.read_text())
+        tried = (ROOT / "tests/databases.sh").read_text()
+        for image in "postgres:18", "mysql:26.7", "mariadb:11.8":
+            self.assertIn(image, tried)
+
+    def test_the_old_key_and_sops(self):
+        """The page about "repo" shows a part of the real result. After "sops rotate", the old key does not work any more."""
+        result = (ROOT / "survey/sops.txt").read_text()
+        [example] = [text for text in blocks(ROOT / "docs/repo.md", "") if text.startswith("== ")]
+        self.assertIn(example, result)
+        before, after = result.split("== Run sops rotate")
+        self.assertIn("  db_password: made-up-2\n  mail_password: made-up-2\n", before)
+        self.assertNotIn("_password:", after)
+        self.assertEqual(after.count("sops cannot open it"), 2)
+        tools = re.match(r"sops (\S+) and age v(\S+), on ", result)
+        for page in "docs/repo.md", "survey/README.md":
+            self.assertIn(f"sops {tools[1]} and age {tools[2]}", (ROOT / page).read_text())
 
     @unittest.skipUnless(shutil.which("ssh"), "needs ssh")
     def test_the_line_for_ssh(self):
