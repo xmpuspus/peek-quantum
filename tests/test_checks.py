@@ -810,7 +810,10 @@ class Whole(Case):
                 again = " ".join(map(str, self.client()))
                 command = f'{sys.executable} -c "{start}"; sleep 4; {again} {new} {self.dir}/first'
                 # This is the PATH of cron. On a Mac, it does not have the folder of lsof.
-                done = self.peek("all", "sh", "-c", command, path="/usr/bin:/bin")
+                done = self.peek("all", "sh", "-c", command, path="/usr/bin:/bin", PEEK_REPORT="bypass")
+        report = (self.dir / "bypass").read_text()
+        self.assertIn(f"\t{here}:{port}\tSTOP\twent around me\t1\t-", report)
+        self.assertTrue(report.endswith("end\t0\tpartial\t2\n"))
         self.check("STOP", done, "I could not check 1 of 2 connections.")
         self.assertRegex(done.stdout, rf"  STOP  \S+ +{here}:{port} +went around me\n")
         # The child has its own session, and it is gone before its parent.
@@ -1073,6 +1076,19 @@ else:
             self.assertIn("heard 2\n", text)
             self.assertIn("GOOD: every connection that I saw", text)
             self.assertEqual(run.returncode, 0)
+            # Even if the child handles the interrupt, a saved report must not pass a comparison.
+            env["PEEK_REPORT"] = str(self.dir / "interrupted")
+            run = start(f"trap : INT; {client} {new} {self.dir}/first; {sys.executable} {hears}")
+            self.assertIn("got b", run.stdout.readline())
+            self.assertEqual(run.stdout.readline(), "ready\n")
+            for _ in range(2):
+                time.sleep(1)
+                os.killpg(run.pid, signal.SIGINT)
+            self.assertIn("heard 2\n", run.communicate(timeout=20)[0])
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("end\t0\tpartial\t1", (self.dir / "interrupted").read_text())
+            self.check("STOP", self.peek("compare", "interrupted", "interrupted"))
+            del env["PEEK_REPORT"]
         # The third one in a row ends everything.
         run = start(f"trap '' INT; sleep 43.{marker}; sleep 42.{marker}")
         time.sleep(2)

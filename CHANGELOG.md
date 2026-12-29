@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.1
+
+- Try pip in two Python images and see why the base image matters.
+- Peek marks interrupted reports as partial and shows connections that skip the proxy.
+- Peek matches equivalent IPv6 addresses and checks the CPU variant when you compare images.
+- Reports now show plain HTTP inside a tunnel and flag an incomplete replay.
+
 ## 0.5.0
 
 - Use `expect` to check that your test reached the right service.

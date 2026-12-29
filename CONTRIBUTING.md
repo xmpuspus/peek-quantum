@@ -41,7 +41,7 @@ list=peek-quantum-$version.sha256
 sh "$PASTE/sums.sh" "$PEEK_KEY" "$list" "$list" peek.sh peek-quantum.mcpb
 ```
 
-Use a version such as `0.5.0` and tag `v0.5.0`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
+Use a version such as `0.5.1` and tag `v0.5.1`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
 
 GitHub locks a release, so you cannot add a file later.
 

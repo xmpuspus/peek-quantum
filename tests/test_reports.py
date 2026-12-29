@@ -19,6 +19,28 @@ class Reports(Case):
         self.check("STOP", self.peek("expect", "my.service", "app", "other.service", "11ec"))
         self.check("STOP", self.peek("app", "https://me:password@my.service", "11ec"))
 
+    def test_addresses(self):
+        for address in ("[bad]", "[1:2]", "[:::1]", "[::1::2]", "[12345::]", "[1:2:3:4:5:6:7:8:9]", "[::ffff:999.0.0.1]", "a:1:2"):
+            self.check("STOP", self.peek("app", address, "11ec"))
+        self.check("GOOD", self.peek("expect", "[::1]", "app", "[0:0:0:0:0:0:0:1]", "11ec", PEEK_REPORT="v6"))
+        self.check("GOOD", self.peek("expect", "[::1]", "app", "[::1]", "11ec", PEEK_REPORT="again"))
+        self.check("GOOD", self.peek("compare", "v6", "again"), "UNCHANGED")
+        self.check("GOOD", self.peek("expect", "[::FFFF:7f00:1]", "app", "[::ffff:127.0.0.1]", "11ec"))
+        self.check("STOP", self.peek("expect", "[::1]", "app", "[::2]", "11ec"))
+
+    def test_unconfirmed(self):
+        def quiet(line):
+            line.recv(4096)
+
+        with serve(quiet) as host:
+            run = ["run", *self.client(hello((OLD,))), host, self.dir / "first"]
+            self.check("BAD", self.peek(*run, PEEK_REPORT="unknown"))
+            self.assertIn("end\t-\tpartial\t1", (self.dir / "unknown").read_text())
+            self.check("STOP", self.peek("compare", "unknown", "unknown"))
+            run = ["run", *self.client(b"GET / HTTP/1.0\\r\\n\\r\\n"), host, self.dir / "first"]
+            self.check("BAD", self.peek(*run, PEEK_REPORT="http"))
+            self.assertIn(f"{host}\tBAD\tHTTP", (self.dir / "http").read_text())
+
     def test_expected_service(self):
         with serve(picks(NEW)) as host:
             old = ["expect", host, "run", *self.client(hello((OLD,))), host, self.dir / "first"]
@@ -77,7 +99,7 @@ class Reports(Case):
 
         digest = "sha256:" + "f" * 64
         docker = test_checks.Tools.DOCKER.replace("DIR", str(self.dir)).replace(
-            "case $* in *own-proxy)", f'case $* in *Architecture*) echo "{digest} linux/amd64";; *own-proxy)'
+            "case $* in *own-proxy)", f'case $* in *Architecture*Variant*) echo "{digest} linux/amd64";; *own-proxy)'
         )
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux")
         with serve(picks(NEW)) as host:
@@ -90,6 +112,10 @@ class Reports(Case):
         text = (self.dir / "image").read_text()
         self.write("arm", text.replace("linux/amd64", "linux/arm64"))
         self.check("STOP", self.peek("compare", "image", "arm"))
+        for variant in ("v6", "v7"):
+            self.write(variant, text.replace("linux/amd64", f"linux/arm/{variant}"))
+        self.check("GOOD", self.peek("compare", "v6", "v6"))
+        self.check("STOP", self.peek("compare", "v6", "v7"))
 
     def test_whole(self):
         with serve(picks(NEW)) as host, serve(picks(OLD)) as other:

@@ -14,7 +14,7 @@ compatibility: Needs sh, awk, od, and Perl or nc. The check of a repo needs Perl
 Download it into a new temporary folder. Use a file that is already there only if the user points to it:
 
 ```sh
-cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.0/peek.sh && pwd
+cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.1/peek.sh && pwd
 ```
 
 Then run it from the folder of the project, with the full path of the file.

@@ -9,7 +9,9 @@ sh peek.sh expect api.example.com run python app.py
 sh peek.sh expect api.example.com:8443 all npm test
 ```
 
-Give a host and optional port. The default port is 443. With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
+Give a host and optional port. The default port is 443. Put IPv6 addresses in brackets, as in `[::1]:8443`. Peek uses all eight parts of the address in a report.
+
+With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
 
 With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
 
@@ -28,7 +30,7 @@ PEEK_REPORT=after.tsv sh "$PEEK_SCRIPT" expect api.example.com image app:after p
 sh "$PEEK_SCRIPT" compare before.tsv after.tsv
 ```
 
-Set `PEEK_SCRIPT` to the full path of `peek.sh`. Peek records the local image ID and platform. Check that your image includes the test program. Use only images you trust. A change on the server can also affect the result.
+Set `PEEK_SCRIPT` to the full path of `peek.sh`. Peek records the local image ID and platform, including the CPU variant when the container engine supplies it. Check that your image includes the test program. Use only images you trust. A change on the server can also affect the result.
 
 With two local files, you can try a comparison offline. These numbers stand in for values from an app test.
 
@@ -42,7 +44,9 @@ An improvement means an earlier BAD went away for the same program and destinati
 
 ## Read a result from Go
 
-The [Go example](../example/go/report.go) takes an HTTPS response from your own test. It reads the group after a fresh handshake with certificate checks. It passes the final host, port and group to Peek. The [local test](../example/go/report_test.go) uses a loopback server. Run it with Go 1.26 in `example/go`.
+The [Go example](../example/go/report.go) takes an HTTPS response from your own test. Use a new HTTP transport for a fresh handshake. A client can reuse a connection from its pool. The example checks the certificate chain and rejects resumed sessions. It passes the final host, port and group to Peek.
+
+The [local test](../example/go/report_test.go) uses a loopback server. Run it with Go 1.26 in `example/go`.
 
 ```sh
 go test -v
@@ -56,4 +60,6 @@ Set `PEEK_REPORT` to a new file in a private folder. Peek does not replace a rep
 
 Each row uses tabs. The first row holds `peek-v1`, the check, the expected destination, the platform and the image ID. A dash means the field does not apply.
 
-Each `peer` row holds the program, destination with port, answer, group, count and side to change when known. The `end` row holds the child exit code for `all`, the coverage status and the total count. The other checks use a dash for the code. Only compare trusted files with a complete end row. An interruption can leave a partial file.
+Each `peer` row holds the program, destination with port, answer, group, count and side to change when known. The `end` row holds the child exit code for `all`, the coverage status and the total count. The other checks use a dash for the code. Only compare trusted files with a complete end row.
+
+A saved `all` report stays partial after Ctrl-C, even if the command exits with code zero. Peek includes connections that it saw outside its proxy as STOP rows. An interruption can also leave a file without an end row.

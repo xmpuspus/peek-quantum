@@ -5,7 +5,7 @@ Use this path for releases that include a signed checksum list. You need a trust
 Set `PEEK_KEY` to the public key text you pinned earlier. Choose the version yourself. Give a new folder for the two files.
 
 ```sh
-sh upgrade.sh ../paste-quantum "$PEEK_KEY" 0.5.0 checked-0.5.0
+sh upgrade.sh ../paste-quantum "$PEEK_KEY" 0.5.1 checked-0.5.1
 ```
 
 The script checks the signed list name for that version and the bytes of both files. It leaves your current copy alone. Only after exit 0, use the new `peek.sh` or open the new `peek-quantum.mcpb`. If a download fails, choose a new folder for the next try.

@@ -1,19 +1,23 @@
-# The main demo: four servers that developers use.
 Output tmp/hero.mp4
 Source demo/look.tape
-Set Height 600
-
+Set Height 736
+Set FontSize 27
+Set TypingSpeed 29ms
 Hide
-Type ". demo/stage.sh && clear"
+Type "unset NO_COLOR; export PS1='\[\033[1;36m\]$\[\033[0m\] ' PS2='    ' && clear"
 Enter
-Sleep 1500ms
-Show
-
 Sleep 500ms
-Type "sh peek.sh github.com gitlab.com api.openai.com \"
+Show
+Type "sh peek.sh image python:3.12-slim-bookworm \"
 Enter
-Type "    login.microsoftonline.com"
-Sleep 400ms
+Type "pip index versions requests -i https://PEEK/simple"
 Enter
-Wait+Screen@30s /Fixes:/
-Sleep 5s
+Wait+Screen@45s /#fixes/
+Sleep 1500ms
+Enter
+Type "sh peek.sh image python:3.12-slim-trixie \"
+Enter
+Type "pip index versions requests -i https://PEEK/simple"
+Enter
+Wait+Screen@45s /accepts it too/
+Sleep 1800ms

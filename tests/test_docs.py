@@ -137,6 +137,8 @@ class Docs(unittest.TestCase):
         action = (ROOT / "action.yml").read_text()
         inputs = set(re.findall(r"^  (\w+):$", action.split("runs:")[0], re.M))
         self.assertEqual(inputs, {"run", "all", "image", "server", "list", "expect", "report"})
+        for name in inputs:
+            self.assertIn(f"{name.upper()}: ${{{{ inputs.{name} }}}}", action)
         for page in PAGES:
             for text in blocks(page, "yaml"):
                 for block in re.findall(r"uses: xmpuspus/peek-quantum@\S+\n\s+with:\n((?:\s+\w+: .+\n)+)", text):

@@ -23,7 +23,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.5.0, MIT License
+# Version 0.5.1, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -424,13 +424,43 @@ catch() { # COMMAND...
 # ---- The five checks ----
 
 # Split https://example.com:8443/page into a host and a port.
+# Use the same eight words for an IPv6 literal in a command, an app and a report.
+ipv6() {
+  printf '%s\n' "$1" | awk '
+    {
+      s=tolower($0)
+      if (s !~ /:/ || s ~ /[^0-9a-f:.]|:::/) exit 1
+      if (s ~ /\./) {
+        tail=s; sub(/^.*:/,"",tail)
+        if (split(tail,b,/[.]/)!=4) exit 1
+        for (i=1;i<=4;i++) if (b[i]!~/^[0-9]+$/ || b[i]~/^0./ || b[i]+0>255) exit 1
+        s=substr(s,1,length(s)-length(tail)) sprintf("%x:%x",256*b[1]+b[2],256*b[3]+b[4])
+      }
+      k=index(s,"::")
+      if (k) {
+        left=substr(s,1,k-1); right=substr(s,k+2)
+        if (index(right,"::")) exit 1
+        n=(left=="" ? 0 : split(left,a,":")); m=(right=="" ? 0 : split(right,b,":"))
+        if (n+m>=8) exit 1
+        for (i=n+1;i<=8-m;i++) a[i]="0"
+        for (i=1;i<=m;i++) a[8-m+i]=b[i]
+      } else if (split(s,a,":")!=8) exit 1
+      for (i=1;i<=8;i++) {
+        if (length(a[i])>4 || a[i]!~/^[0-9a-f]+$/) exit 1
+        sub(/^0+/,"",a[i]); out=out (i==1 ? "" : ":") (a[i]=="" ? "0" : a[i])
+      }
+      print out
+    }'
+}
 address() { # ADDRESS DEFAULT_PORT
+  literal=''
   host=${1#*://}; host=${host%%[/?#]*}; host=${host##*@} port=$2
   case $host in \[\]*|\[*[!0-9A-Fa-f:.]*\]*) ;; \[*\]|\[*\]:[0-9]*)   # an IPv6 address, such as [::1]:443
     port=${host##*\]}; port=${port#:}; port=${port:-$2} host=${host#\[}; host=${host%%\]*}
+    literal=$(ipv6 "$host") || cannot "\"$(shown "$1")\" is not a server address"
     case $port in *[!0-9]*) host='';; *) real_port "$1"; return;; esac;;
   esac
-  case $host in *:*) port=${host##*:} host=${host%:*};; esac
+  case $host in *:*:*) cannot "\"$(shown "$1")\" is not a server address";; *:*) port=${host##*:} host=${host%:*};; esac
   case $host:$port in :*|*[!A-Za-z0-9.:_-]*|*:|*:*[!0-9]*|-*) cannot "\"$(shown "$1")\" is not a server address";; esac
   real_port "$1"
 }
@@ -728,11 +758,11 @@ start_report() {
 }
 destination() {
   while [ "${port#0}" != "$port" ]; do port=${port#0}; done
-  target=$(printf '%s:%s' "$host" "$port" | tr '[:upper:]' '[:lower:]')
+  target=$(printf '%s:%s' "${literal:-$host}" "$port" | tr '[:upper:]' '[:lower:]')
 }
-first_peer() { # answer group
+first_peer() { # answer group [side [coverage]]
   [ -n "$report" ] || return 0
-  printf 'peer\t%s\t%s\t%s\t%s\t1\t%s\nend\t-\tcomplete\t1\n' "$app" "$target" "$1" "$2" "${3:--}" >>"$report" ||
+  printf 'peer\t%s\t%s\t%s\t%s\t1\t%s\nend\t-\t%s\t1\n' "$app" "$target" "$1" "$2" "${3:--}" "${4:-complete}" >>"$report" ||
     cannot "I could not write the report."
 }
 check_app() { # The application supplies the group from its own completed connection.
@@ -760,7 +790,7 @@ compare_reports() {
     FNR==1 {
       f++
       if (NF!=5 || $1!="peek-v1" || $2!~/^(run|all|image|app)$/) fail()
-      if ($2=="image" && ($4!~/^[a-z0-9]+\/[a-z0-9_]+$/ || $5!~/^sha256:[0-9a-f]+$/ || length($5)!=71)) fail()
+      if ($2=="image" && ($4!~/^[a-z0-9]+\/[a-z0-9_]+(\/[a-z0-9_.-]+)?$/ || $5!~/^sha256:[0-9a-f]+$/ || length($5)!=71)) fail()
       if ($2!="image" && ($4!="-" || $5!="-")) fail()
       scope=$2 FS $3 FS $4
       if (f==2 && scope!=first) fail()
@@ -857,7 +887,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   case $offered in
     unfinished) nothing "$label";;
     other) case $(hex -N4 "$d/hello") in
-        47455420|504f5354|48454144|50555420) bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";; esac
+        47455420|504f5354|48454144|50555420) [ "$mode" != proxy ] || first_peer BAD HTTP; bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";; esac
       cannot "$label sent something that is not TLS.";;
   esac
   ours=$(list_age "$offered")
@@ -888,6 +918,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
         answer_to "$host" "$port" new
         first_peer BAD refused "program side at least"
         [ "$(lock_age "$answer")" != new ] || bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
+      else first_peer BAD unconfirmed "program side at least" partial
       fi
       bad "$label offers only old locks." "$problem, so I did not check that side." "$later" "Fixes: $fixes";;
   esac
@@ -1019,7 +1050,7 @@ check_image() {
   fi
   if [ $# -gt 0 ]; then
     if [ "$report" ]; then
-      meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || cannot "cannot read the local image ID."
+      meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image") || cannot "cannot read the local image ID."
       image=${meta%% *} system=${meta#* } id=${image#sha256:}
       case $id in *[!0-9a-f]*) cannot "cannot read the image ID.";; esac
       [ "${#id}" = 64 ] && [ "$system" != "${system#*/}" ] || cannot "cannot read the image platform."
@@ -1187,7 +1218,9 @@ check_all() { # COMMAND...
   # A Control-C can end the "wait" at the same moment as the command. Then ask for the exit code again.
   if [ "$code" = 130 ]; then again=0; wait $command 2>/dev/null || again=$?; [ "$again" = 127 ] || code=$again; fi
   # Look at least two more times. If a program of the command still runs in the background, give it some time to end.
-  i=0 first='' running=0 slow=0 stopped=''; [ "$code" != 130 ] || stopped=yes
+  # An interactive program can use Control-C as input. Keep the interruption for a saved report.
+  [ "$report" ] || stopped=''
+  i=0 first='' running=0 slow=0; [ "$code" != 130 ] || stopped=yes
   while [ $i -lt "${wait}0" ] && [ -z "$stopped" ]; do
     read -r turn running slow 2>/dev/null <"$d/turn" || turn=0
     [ "$first" ] || first=$turn; [ "$turn" -lt $((first + 2)) ] || [ "$running" != 0 ] || break
@@ -1198,11 +1231,20 @@ check_all() { # COMMAND...
   # One line for each connection: the word, the program, the server and its lock. Then count the same lines.
   : >"$d/peers" || cannot "cannot prepare the results."
   : >>"$d/around"; for to in "$d/around" "$d"/*.to; do
-    [ "$to" != "$d/around" ] || { cat "$to"; continue; }
+    if [ "$to" = "$d/around" ]; then
+      cat "$to"
+      if [ "$report" ]; then
+        awk -F '\t' 'NF==4 && $3~/^[A-Za-z0-9_.:\[\]-]+:[0-9]+$/ {
+          printf "%s\t%s\tSTOP\twent around me\t-\n", ($2~/^[A-Za-z0-9_.+-]+$/ ? $2 : "-"), $3
+        }' "$to" >>"$d/peers"
+      fi
+      continue
+    fi
     [ -e "$to" ] || break
     id=${to%.to} who=; read -r host port how <"$to"; [ ! -s "$id.who" ] || who=$(awk 'NR == 1 { print $1 }' "$id.who")
     while [ "${port#0}" != "$port" ]; do port=${port#0}; done
     peer=$host:$port side=-
+    case $host in *:*) if addr=$(ipv6 "$host"); then peer=$addr:$port; else : >"$id.down"; fi;; esac
     if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
     elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"
     else
