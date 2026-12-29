@@ -3,7 +3,7 @@
 set -eu
 [ "$#" = 4 ] || { echo "Usage: sh upgrade.sh PASTE_DIR PUBLIC_KEY VERSION NEW_FOLDER" >&2; exit 2; }
 paste=$1 owner=$2 version=$3
-case $version in ''|*[!0-9.]*|.*|*.|*..*) echo "Give a release number such as 0.5.1." >&2; exit 2;; esac
+case $version in ''|*[!0-9.]*|.*|*.|*..*) echo "Give a release number such as 0.5.2." >&2; exit 2;; esac
 case $4 in /*) folder=$4;; *) folder=$PWD/$4;; esac
 [ -f "$paste/sums.sh" ] && [ -f "$paste/check.sh" ] || { echo "Use Paste 0.3.0 or newer." >&2; exit 2; }
 list=peek-quantum-$version.sha256

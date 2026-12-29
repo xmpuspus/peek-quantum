@@ -446,7 +446,14 @@ class History(Repo):
         row = "BAD   app.yaml: new lock, but git history has its inner key under X25519"
         self.start({"app.yaml": sops("k", TWO, OLD)})
         self.save({"app.yaml": sops("k", TWO, NEW)})
-        self.look("BAD", row, "BAD: an old lock opens 1 of 1 locked files here.", INNER, REPAIR, "can open it later.")
+        self.look(
+            "BAD",
+            row,
+            "BAD: an old lock opens 1 of 1 locked files here.",
+            INNER,
+            REPAIR,
+            "RSA and elliptic-curve protection for file keys.",
+        )
         # A new password does not help, because the inner key did not change
         first = self.save({"app.yaml": sops("k", {"a": "new", "b": "made-up-2"}, NEW)})
         self.look("BAD", row)

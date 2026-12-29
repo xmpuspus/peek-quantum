@@ -2,37 +2,45 @@
 
 ## Is your app ready for quantum computers?
 
-**Python 3.12. Same pip. Change one word in the Docker tag and the answer flips.**
+Peek checks whether your app offers post-quantum key exchange and whether the server accepts it. You can test a command, a container image or an SSH connection.
 
-![pip asks for Requests in two Python images. Peek says BAD on bookworm and GOOD on trixie.](assets/hero.gif)
+We ran pip 25.0.1 in the Debian 12 and Debian 13 images for Python 3.12. Only the Debian 13 build offered post-quantum key exchange.
 
-Both images ran pip 25.0.1 on Linux arm64. [See the exact builds and how to check them](demo/python.md). On `bookworm`, pip offered only older ways to start an encrypted connection. On `trixie`, it offered post-quantum protection too.
+![Peek reports BAD for pip on Debian 12 and GOOD for pip on Debian 13.](assets/hero.gif)
 
-Peek checks which method your app and server use to set up an encryption key. It shows which side needs an update. Use it to find connections that someone could record today and read years from now with a powerful enough quantum computer.
+We used the `bookworm` and `trixie` builds for Linux on arm64. [Compare the image IDs and pip versions](demo/python.md).
 
-[Try it on your app](#did-your-upgrade-work) · [Fix a BAD result](#fixes) · [Read the shell script](peek.sh) · [Check a signed release](docs/upgrade.md)
+[Check your app](#compare-your-app-before-and-after-an-upgrade) · [Fix a BAD result](#fixes) · [Read the source](peek.sh) · [Check the release signature](docs/upgrade.md)
 
-## Try the two Python images
+## Reproduce the pip test
 
-Run these commands on macOS or Linux with Docker or Podman. For the first check, expect exit code 1.
+On macOS or Linux, run the following commands with Docker or Podman. Use images you trust. The Bookworm check returned exit code 1 in our test. The Trixie check returned 0.
 
 ```sh
-curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.1/peek.sh
+curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.2/peek.sh
 sh peek.sh image python:3.12-slim-bookworm pip index versions requests -i https://PEEK/simple
 sh peek.sh image python:3.12-slim-trixie pip index versions requests -i https://PEEK/simple
 ```
 
-`PEEK` points pip at a local listener. It asks for the versions of Requests. It never installs the package or contacts PyPI. Docker can download the images. The tags can change, so your result can change too.
+The command asks pip to list versions of Requests. Peek replaces `PEEK` with a local address and reads pip's first TLS message. The test doesn't contact PyPI or install Requests. Docker or Podman may need to download the images.
 
-**What did GOOD prove?** This copy of pip offered a new lock. A real server also has to choose it. Peek calls post-quantum key exchange the *new lock* in its output.
+Here, GOOD means pip offered a post-quantum group. To see what a server selects in a replay, use `run` with your app and its usual hostname.
 
-Without Docker or Podman, run `sh peek.sh` to check the tools on your computer offline.
+Image tags can change. If your results differ, [compare the image IDs](demo/python.md). Without a container engine, run `sh peek.sh` to check your local tools offline.
 
-## Did your upgrade work?
+## What a quantum computer can break
 
-In 7 of 38 images with both tools, OpenSSL and the language tool gave different answers in [our survey](survey/images.csv). Java 21 missed the new lock even when OpenSSL offered it. **Test the program that sends the request.**
+TLS and SSH use key exchange to agree on a secret that protects the session. A sufficiently powerful quantum computer can break classical key exchange such as X25519 or P-256. Someone who recovers the session secret can read the traffic they recorded, even if the certificate was valid.
 
-Use a harmless test of your own service. Replace `api.example.com` and `python app.py` below. Use a private folder and a new file for each report.
+The hybrid group `X25519MLKEM768` combines X25519 with [ML-KEM](https://csrc.nist.gov/pubs/fips/203/final). Both peers must support it. Peek calls post-quantum groups a “new lock” in some results.
+
+[NIST explains the limits of current quantum computers](https://www.nist.gov/cybersecurity-and-privacy/what-post-quantum-cryptography). A BAD result for classical key exchange doesn't mean anyone decrypted the session. Plain HTTP already exposes the data.
+
+## Compare your app before and after an upgrade
+
+Test the program that makes the request. In 7 of 38 images we checked, [the language runtime and OpenSSL gave different results](survey/images.csv). For example, Java 21 offered only classical key exchange in an image where OpenSSL offered post-quantum key exchange.
+
+Replace `api.example.com` and `python app.py` with your service and a test command. Save each report to a new file in a private directory.
 
 ```sh
 PEEK_REPORT=before.tsv sh peek.sh expect api.example.com run python app.py
@@ -41,37 +49,37 @@ PEEK_REPORT=after.tsv sh peek.sh expect api.example.com run python app.py
 sh peek.sh compare before.tsv after.tsv
 ```
 
-If the app calls a metrics service first, `expect` gives STOP. A good result for that service cannot stand in for your API.
+`run` checks the first connection it sees. If your app contacts a metrics service first, `expect api.example.com` returns STOP. That prevents a successful metrics connection from passing a check for your API.
 
-| Result | What to do next | Exit |
+| Result | Exit code | What to check |
 |---|---|---|
-| GOOD | Check the scope below. A comparison shows IMPROVED if the old lock went away. | 0 |
-| BAD | Check the side that Peek names. A REGRESSION means a new BAD appeared. Plain HTTP exposes data today. | 1 |
-| STOP | Fix the test and repeat it. A missing destination or a partial report can cause STOP. | 2 |
+| GOOD | 0 | The connection passed the selected check. In a comparison, IMPROVED marks a destination that now passes. |
+| BAD | 1 | Peek found classical key exchange or plain HTTP. Check the client or server named in the output. REGRESSION marks a new BAD result. |
+| STOP | 2 | Peek could not finish the check. Check the destination and look for incomplete reports before you retry. |
 
-### How much of the connection did you check?
+### Choose what to measure
 
-| Question | Which check to use |
+| What you need to know | How to check it |
 |---|---|
-| What can my client offer? | Use `PEEK` as the host, as in the pip demo. |
-| What would the server choose? | `run` replays the first TLS message to the server. It stops before the handshake finishes. |
-| What did my test suite use? | `sh peek.sh all npm test` lets the command finish and shows the connections that Peek saw. |
-| What did my app use on a completed request? | Pass the group from a trusted app test to `app`. The [Go example](example/go/report.go) reads it from an HTTPS response. |
+| Which groups the client offers | Use `PEEK` as the hostname, as in the pip test. |
+| Which group a server selects in a replay | `run` replays the first TLS message to the server and stops before the handshake finishes. |
+| Which connections a test suite makes | `all` lets the command finish and reports the connections it observed. |
+| Which group a completed request used | Pass the group from a trusted application test to `app`. The [Go example](example/go/report.go) reads it from an HTTPS response. |
 
-To follow a full test run in a Node.js project you trust, run this from its root.
+For example, run this from the root of a Node.js project you trust.
 
 ```sh
 sh peek.sh all npm test
 ```
 
-A program can ignore the proxy and run normally. Use test data and omit passwords. `all` can miss short connections, background services and HTTP/3. Reports can include private host names. [Compare two builds or run the Go test](docs/reports.md).
+Use test data and omit passwords. The command can make real requests. Peek can miss brief connections, background services, HTTP/3 and traffic that bypasses the proxy. Reports can contain private hostnames. See [report examples and the Go test](docs/reports.md).
 
-### Catch a regression in a pull request
+### Fail a pull request check if a connection regresses
 
-Add this step after you build your image. Use your own test command and destination.
+Add this step after your image build. Set the image, command and destination to match your test.
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.5.1
+- uses: xmpuspus/peek-quantum@v0.5.2
   with:
     image: my-app
     run: python app.py --test
@@ -83,48 +91,48 @@ Add this step after you build your image. Use your own test command and destinat
 
 ## Fixes
 
-If the base image looks like the problem, ask Peek to try a replacement.
+To test a newer base image before you change your Dockerfile, run the following command.
 
 ```sh
 sh peek.sh fix Dockerfile
 ```
 
-Peek runs checks in candidate images and prints a suggested change. Your file stays intact. Run your app tests before you switch.
+Peek tests candidate images and prints a suggested change. It leaves the Dockerfile untouched. Run your app tests before you switch.
 
 <details>
-<summary>See the Dockerfile change in a terminal</summary>
+<summary>Example Dockerfile change</summary>
 
-![Peek tries newer images and prints the two lines to change.](assets/fix.gif)
+![Peek tests newer base images and prints two suggested edits.](assets/fix.gif)
 
 </details>
 
-| The answer blames | The usual fix |
+| Component | Change to test |
 |---|---|
-| A program or an image on Debian 12 | Change `bookworm` to `trixie`. `sh peek.sh fix Dockerfile` tries it for you |
+| A program or an image on Debian 12 | Test the `trixie` variant in place of `bookworm` |
 | Red Hat 9 | `sudo update-crypto-policies --set DEFAULT:PQ`, then restart |
-| `ssh` | Run `sh peek.sh ssh HOST`. It tries a line on your computer, and then it shows you that line |
+| `ssh` | Run `sh peek.sh ssh HOST` to test a local SSH setting and print it |
 | `git` | Use an SSH address, such as `git@HOST:you/project.git` |
 | `curl`, `python3` or `ruby` on a Mac | Install a newer one, for example with Homebrew |
 | `java`, `node` or `go` | Use Java 25, Node.js 22 or Go 1.24, or a newer version |
 | Your own server | Use OpenSSL 3.5 for HTTPS and OpenSSH 9.9 for SSH, or a newer version |
 | Your own database | PostgreSQL 18 needs OpenSSL 3.5 and [one line](docs/fixes.md#postgresql-needs-one-line-and-mysql-needs-version-267). For MySQL, use version 26.7 or newer |
-| A locked file in git | [A new key, then `sops rotate`, then new passwords](docs/repo.md#repair-it-in-this-order-new-key-sops-rotate-new-passwords) |
-| Somebody else's server | Only its owner can change it |
+| A SOPS file in Git | [Create a key, run `sops rotate`, then replace the passwords](docs/repo.md#repair-it-in-this-order-new-key-sops-rotate-new-passwords) |
+| A third-party server | Contact the server operator |
 
-[The page with fixes](docs/fixes.md) has the exact lines, and what we tested.
+See [the configuration examples and test results](docs/fixes.md).
 
-## What else can keep an old lock?
+## Check other tools, servers and encrypted files
 
 | Check | Command |
 |---|---|
 | A tool in your app image | `sh peek.sh image my-app` |
 | SSH settings for a host you use | `sh peek.sh ssh HOST` |
-| A database or mail server you run | `sh peek.sh server postgres://db.example.com/app` |
+| A database or mail server you operate | `sh peek.sh server postgres://db.example.com/app` |
 | Encrypted files in git history | `sh peek.sh repo` |
 | A [list of your services](docs/ci.md#one-list-checks-all-your-servers-and-images) | `sh peek.sh list all.txt` or `sh peek.sh csv all.txt` |
 
 <details>
-<summary>PostgreSQL can need one extra line</summary>
+<summary>PostgreSQL 18 and OpenSSL 3.5 may need an explicit <code>ssl_groups</code> setting</summary>
 
 ```sh
 sh peek.sh server postgres://db.example.com/app
@@ -132,8 +140,8 @@ sh peek.sh server postgres://db.example.com/app
 
 ```
 BAD: db.example.com:5432 accepts only old locks, such as X25519.
-  Somebody can record it now, and a quantum computer
-  can open it later.
+  A sufficiently powerful quantum computer can break
+  classical key exchange such as X25519 or P-256.
   Only its owner can change that.
   If it is yours, use PostgreSQL 18 or newer with OpenSSL 3.5.
   Set this, and reload it:
@@ -141,12 +149,12 @@ BAD: db.example.com:5432 accepts only old locks, such as X25519.
   With an older OpenSSL, the server cannot start again with that line.
 ```
 
-Peek also understands `mysql://`, `mariadb://`, `smtp://` and `imap://`. This check shows what the server accepts. It does not log in.
+Peek supports `mysql://`, `mariadb://`, `smtp://` and `imap://`. Peek checks the server without logging in.
 
 </details>
 
 <details>
-<summary>Changing the SOPS key can leave old copies in git history</summary>
+<summary>Key rotation leaves earlier versions in Git history</summary>
 
 ```sh
 sh peek.sh repo
@@ -154,20 +162,20 @@ sh peek.sh repo
 
 ![Peek checks a SOPS file before and after a key rotation.](assets/repo.gif)
 
-Peek reads the local history without your private key. [See the SOPS test and the repair steps](docs/repo.md). The result covers only the history in your checkout.
+Peek reads the Git history in your checkout without using your private key. See [the SOPS test and rotation procedure](docs/repo.md).
 
 </details>
 
-## What we saw in real projects
+## Results from December 2026
 
-These results describe specific runs. Images, tools and service settings change.
+The tables describe specific builds and connections. Retest the versions you deploy.
 
 <details>
-<summary>17 of 44 Docker images still used an old lock in the language tool</summary>
+<summary>17 of 44 container images offered only classical key exchange in the language tool</summary>
 
-We checked 44 official Docker images on 23 December 2026. In 17 of them, the language tool offered only old locks.
+We tested 44 official Docker images on 23 December 2026. In 17 of them, the language tool offered only classical key exchange.
 
-| Language | Old lock | New lock |
+| Language | Classical only | Offered post-quantum key exchange |
 |---|---|---|
 | Python 3.11 to 3.15 | on Debian 12 | on Debian 13 |
 | Ruby 3.3 to 4.0 | on Debian 12 | on Debian 13 |
@@ -177,31 +185,31 @@ We checked 44 official Docker images on 23 December 2026. In 17 of them, the lan
 | Go 1.26 and 1.27 | | all |
 | Rust 1 (cargo) | | all |
 
-Your own app can differ. For example, [one line in go.mod](docs/fixes.md#nodejs-and-go-need-a-newer-version) can affect the result. [See the image digests and commands](survey/README.md).
+The runtime version alone doesn't determine the result. For example, [the Go version in `go.mod`](docs/fixes.md#nodejs-and-go-need-a-newer-version) can affect which groups an app offers. See [the image digests and commands](survey/README.md).
 
 </details>
 
 <details>
-<summary>One coding agent reached its AI service with the new lock and used an old one for git</summary>
+<summary>Codex used X25519MLKEM768 for its API and P-256 for GitHub</summary>
 
-We ran five coding agents in clean containers on 24 December 2026. Each got a made-up key.
+We ran five coding agents in clean containers on 24 December 2026. We used placeholder keys, so the results cover only the endpoints each command reached during that run.
 
-| Agent | Its AI service | Other servers in the same run |
+| Agent | API key exchange | Other destinations |
 |---|---|---|
-| Claude Code 2.1.357 | New lock | 2 with the new lock |
-| Codex 0.180.0 | New lock | 2 with the new lock. `git` and `github.com` use an old lock |
-| Copilot CLI 1.0.129 | Old lock at `api.githubcopilot.com`, which we checked on its own | Old lock at `api.github.com` |
-| Gemini CLI 0.74.1 | New lock | 1 with the new lock |
-| OpenCode 1.19.6 | Not reached with this key | 2 that it did not reach before it ended |
+| Claude Code 2.1.357 | X25519MLKEM768 | 2 used X25519MLKEM768 |
+| Codex 0.180.0 | X25519MLKEM768 | 2 used X25519MLKEM768. Git used P-256 for `github.com` |
+| Copilot CLI 1.0.129 | X25519 in a separate check of `api.githubcopilot.com` | X25519 for `api.github.com` |
+| Gemini CLI 0.74.1 | X25519MLKEM768 | 1 used X25519MLKEM768 |
+| OpenCode 1.19.6 | Not reached | 2 connection attempts failed |
 
-With a made-up key, Copilot CLI and OpenCode did not reach an AI service. With a real login, each agent can contact more servers. [See each connection](survey/agents.txt), or [run the test yourself](survey/agents.sh).
+Copilot CLI and OpenCode didn't reach their API endpoints during the runs. We tested the Copilot endpoint separately. An authenticated session may contact more services. See [the connection log](survey/agents.txt) or [the test script](survey/agents.sh).
 
 </details>
 
 <details>
-<summary>31 of 40 developer services accepted the new lock in December 2026</summary>
+<summary>31 of 40 developer services accepted post-quantum key exchange</summary>
 
-We checked 40 servers on 24 December 2026. The results show that 31 of them accept the new lock. These nine accepted only old locks in that run.
+We checked 40 servers on 24 December 2026. 31 of them accepted post-quantum key exchange. The nine below accepted only classical groups.
 
 | Owner | Servers |
 |---|---|
@@ -211,21 +219,23 @@ We checked 40 servers on 24 December 2026. The results show that 31 of them acce
 | Ubuntu | `archive.ubuntu.com` |
 | Let's Encrypt | `acme-v02.api.letsencrypt.org` |
 
-[See all 40 answers](survey/servers.txt), and [how we chose them](survey/README.md#9-of-40-servers-that-developers-use-still-have-only-an-old-lock).
+[Results for all 40 servers](survey/servers.txt) · [How we chose the servers](survey/README.md#9-of-40-servers-that-developers-use-still-have-only-an-old-lock)
 
 </details>
 
-## Where the answer ends
+## Limits of the check
 
-Peek checks key exchange for TLS and SSH. It cannot certify an entire app, its certificates, your VPN or compliance. A proxy that opens its own TLS connection can change the answer you see. [How Peek reads the handshake](docs/how-it-works.md).
+Peek checks key exchange for TLS and SSH. It doesn't check certificates, VPNs or compliance. A passing result covers only the connections you tested. If a proxy opens its own TLS connection, you may measure the proxy's connection to the server.
 
-![The first message of a program is readable, and it lists the locks. The answer of the server shows the lock that it picks.](assets/how-it-works.png)
+![The client lists the key exchange groups it supports. The server selects one.](assets/how-it-works.png)
 
-We compared `all` with a packet recorder on 20 commands. [Both saw the same 205 connections](tests/recorder.txt). In 2 of the commands, the recorder saw more. Peek warned both times. [Read the test notes](tests/README.md) or run `python3 -m unittest`.
+[How Peek reads the handshake](docs/how-it-works.md)
 
-## Run it locally or from your assistant
+Across [20 commands](tests/recorder.txt), Peek and a packet recorder both saw 205 connections. The recorder saw 6 more across 2 commands. Peek warned on both commands. Read the [test notes](tests/README.md) or run `python3 -m unittest`.
 
-Use `sh`, standard Unix tools and Perl or `nc`. Install Perl for `all`, database and mail checks, and Perl plus git for `repo`. Windows users need a Linux shell.
+## Run Peek locally or through MCP
+
+Peek uses `sh`, standard Unix tools and either Perl or `nc`. Install Perl for `all`, database and mail checks. The `repo` command needs Perl and Git. `image` and `fix` need Docker or Podman. `image` and `fix` need Docker or Podman. On Windows, use a Linux shell.
 
 | You use | Do this once |
 |---|---|
@@ -235,6 +245,6 @@ Use `sh`, standard Unix tools and Perl or `nc`. Install Perl for `all`, database
 
 The local MCP server checks tools, SSH and servers. It cannot run arbitrary app commands or images.
 
-**Can you trust the download itself?** [Paste Quantum](https://github.com/xmpuspus/paste-quantum) checks a release against a signing key you trust.
+Use [Paste Quantum](https://github.com/xmpuspus/paste-quantum) to [check the signed Peek download](docs/upgrade.md) before installation.
 
-[Add a tool](CONTRIBUTING.md) · [Report a wrong GOOD](SECURITY.md) · [Release notes](CHANGELOG.md) · [MIT license](LICENSE)
+[Add a tool](CONTRIBUTING.md) · [Report a false GOOD](SECURITY.md) · [Release notes](CHANGELOG.md) · [MIT license](LICENSE)

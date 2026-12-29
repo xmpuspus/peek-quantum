@@ -57,8 +57,8 @@ class Mcp(Case):
                 result = self.call("check_servers", servers=servers)
                 self.assertEqual((result["isError"], result["structuredContent"]["answer"]), (False, word))
                 self.assertIn(f"{word}: ", result["content"][0]["text"])
-                self.assertIn("GOOD does not mean that the service is safe", result["content"][0]["text"])
-                self.assertIn("BAD without a lock does: anybody on the way can read it now.", result["content"][0]["text"])
+                self.assertIn("GOOD covers key exchange only.", result["content"][0]["text"])
+                self.assertIn("Anyone on the network path can read unencrypted traffic.", result["content"][0]["text"])
 
     def test_a_database(self):
         with serve(postgres(picks(NEW, OLD))) as new, serve(postgres(word=b"N")) as none:
@@ -103,7 +103,7 @@ class Mcp(Case):
         ):
             answer, text = with_script('echo "GOOD: [$*]"', name, **arguments)
             self.assertEqual((answer, text.splitlines()[0]), ("GOOD", f"GOOD: [{words}]"))
-            self.assertEqual("Your terminal can use other ones" in text, not words)
+            self.assertEqual("This app and your terminal may use different copies" in text, not words)
         for steps, want in (
             ("echo BAD: x; exit 1", "BAD"),
             ("echo STOP: x; exit 2", "STOP"),

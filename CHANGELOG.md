@@ -1,8 +1,14 @@
 # Changelog
 
+## 0.5.2
+
+- The pip demo shows which Python 3.12 image offers post-quantum key exchange.
+- Client checks distinguish an offer from a server's choice. The terminal and MCP output explain what a BAD result means.
+- The guides explain key exchange, file encryption and the limits of each check.
+
 ## 0.5.1
 
-- Try pip in two Python images and see why the base image matters.
+- Compare pip in the Bookworm and Trixie Python images.
 - Peek marks interrupted reports as partial and shows connections that skip the proxy.
 - Peek matches equivalent IPv6 addresses and checks the CPU variant when you compare images.
 - Reports now show plain HTTP inside a tunnel and flag an incomplete replay.

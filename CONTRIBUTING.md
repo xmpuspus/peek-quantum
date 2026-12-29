@@ -1,20 +1,20 @@
-# Help with peek-quantum
+# Contribute to peek-quantum
 
 ## Add a tool
 
-`sh peek.sh` and `sh peek.sh image` know a list of tools. To add one, change two places in [peek.sh](peek.sh):
+To add a tool to `sh peek.sh` and `sh peek.sh image`, edit two places in [peek.sh](peek.sh).
 
 1. Add its name to `tools=` near the top.
-2. Add one line to `check_tool` that makes it connect to `https://$to/`. This is the line for curl:
+2. In `check_tool`, add a command that connects to `https://$to/`. The curl entry is the example below.
 
 ```sh
     curl) set -- "$@" curl -sk --noproxy "$here" -m 5 "https://$to/";;
 ```
 
-A good line follows these rules:
+The command must meet these requirements.
 
 - It works offline and does not need an account.
-- It does not go to a proxy, even if the settings of the tool have one. Give it the switch for that, such as `--noproxy` of `curl`.
+- If the tool has proxy settings, bypass them with a flag such as curl’s `--noproxy`.
 - It does not change a file or a setting of the user.
 - It uses the library that people use in their own programs.
 - It ends by itself after a few seconds.
@@ -23,7 +23,7 @@ Then run `sh peek.sh` on a computer that has the tool, and put the answer into y
 
 ## Report a wrong answer
 
-Tell us the command, the answer and your system. If you can, also say what `openssl s_client -connect HOST:443` prints after `Negotiated TLS1.3 group`.
+Include the command, its output and your system. If available, include what `openssl s_client -connect HOST:443` prints after `Negotiated TLS1.3 group`.
 
 ## Make a release
 
@@ -41,7 +41,7 @@ list=peek-quantum-$version.sha256
 sh "$PASTE/sums.sh" "$PEEK_KEY" "$list" "$list" peek.sh peek-quantum.mcpb
 ```
 
-Use a version such as `0.5.1` and tag `v0.5.1`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
+Use a version such as `0.5.2` and tag `v0.5.2`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
 
 GitHub locks a release, so you cannot add a file later.
 
@@ -55,4 +55,4 @@ sh tests/small.sh
 shellcheck -s sh peek.sh
 ```
 
-[This page](tests/README.md) says what each test proves. A change of `peek.sh` needs a test that fails without it.
+The [test guide](tests/README.md) lists coverage. If you change `peek.sh`, include a test that fails without the change.

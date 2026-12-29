@@ -1,74 +1,78 @@
-# Security
+# Report a false GOOD result
 
-The worst fault in this project is a wrong GOOD. Then the script prints GOOD, but the connection or the locked file has an old lock. If you find one, report it in private first. Use **Report a vulnerability** on the [Security tab](https://github.com/xmpuspus/peek-quantum/security).
+If Peek reports GOOD for a connection or encrypted file that uses only classical protection, report it privately first. Select **Report a vulnerability** on the [Security tab](https://github.com/xmpuspus/peek-quantum/security).
 
-Send the command, the answer, your system, and the versions of the program and the server.
+Include the command, output, operating system and client and server versions. Remove credentials and private data before you share the report. Open a regular issue for an incorrect BAD or STOP.
 
-For a wrong BAD or a wrong STOP, open a normal issue.
+## What GOOD means for each check
 
-## What GOOD promises
-
-| Check | GOOD means |
+| Check | What Peek checked |
 |---|---|
-| `run`, and `image` with a command | This program and this server picked the new lock a moment ago, for the first connection of the command |
-| `expect` | Peek saw a result for the requested host and port. The limits of the chosen check still apply. |
-| `compare` | The second report has a GOOD for each earlier program and destination and only GOOD rows. |
-| `app` | The group that your application reports is on the list of new groups. Peek trusts the input. |
-| `all` | Every connection in the table used the new lock |
-| `run` with `PEEK`, `image` without a command, or no words | This program offers the new lock. The server must accept it too |
-| `server` | This server accepted the new lock a moment ago, in a first message that is as long as the one of most programs. If the name has several addresses, that is true for each one that answered, up to 16 |
-| `server` with a database or a mail server | The same, and only for that server. Your app can still use an old lock, or no lock |
-| `ssh` | The first lock that your settings and this server share is a new one |
-| `repo` | In the branches and tags of this copy, and in their history, the script did not find an old lock on a file that it knows |
-| `repo` with a commit | The script did not find an old lock that came after that commit. If a file had an old lock, each value in it changed since then, and for SOPS, git history shows a new inner key. This is also true if somebody changed the file on another branch after that commit. A branch where nobody did that can still have the old files. If an old file went away, each value in the other files changed too. A SOPS file that came to a branch while an old one was there also has a new inner key |
+| `run` or `image` with a command and a real host | The server selected a post-quantum group when Peek replayed the first TLS message. |
+| `expect` | Peek found a result for the requested hostname and port. The underlying check determines what it measured. |
+| `compare` | The second report contains only GOOD rows and covers each earlier program and destination. |
+| `app` | The application reported a post-quantum group. Peek trusts the supplied value. |
+| `all` | Each connection in the table used post-quantum key exchange. |
+| `run` or `image` with `PEEK`, `image` without a command, or no arguments | The client offered post-quantum key exchange. The server still has to select it. |
+| `server` | The server accepted a post-quantum group with a typical client message size. Peek checks up to 16 addresses that respond. |
+| Database or mail server | The server accepted a post-quantum group. Your application may use a different group or connect without encryption. |
+| `ssh` | The first method in your SSH preferences that the server accepts supports post-quantum key exchange. |
+| `repo` | Peek didn’t find classical protection on supported files in the local branches, tags and history it checked. |
 
-## A GOOD leaves these things open
+### How a commit changes the repository check
 
-- `run` does not look at other connections of the same program. `all` does.
-- `all` cannot see a service that already runs, such as Docker.
-- `all` can miss a program that ignores the proxy and connects for a very short time.
-- `all` can also miss a program that uses UDP, as some HTTP/3 programs do.
-- `all` can miss a program that `sudo` leaves in the background.
-- If the Dockerfile does not give a platform, `fix` checks the image that Docker picks for this computer. A build for another platform can get other programs.
-- It looks up the name of the server itself. Options such as `curl --resolve` can send your program to another address.
-- A name can have other addresses at another moment or in another country, and several computers can share one address. The script checks only the computers that answer it at that moment. Without Perl, it checks one address. If this computer does not use IPv6, it checks only the IPv4 addresses of a name.
-- It does not check who the server is. A dishonest server can pick the new lock and then not use it.
-- Somebody on the way can change the first answer.
-- A real connection notices such a change and fails. This script hangs up before that point.
-- It does not judge the encryption after the first step, the certificate or the rest of the settings.
-- `repo` knows some kinds of locked files, and [not each one](docs/repo.md#it-knows-six-kinds-of-locked-files). It does not look into compressed files or Git LFS.
-- `repo` does not see a branch or an old version that this copy does not have. Of the commits without a branch or a tag, it reads only your newest stash.
-- `repo` cannot see if a new value is a new password. If an old file got another name or went away, it also cannot always see which file has its password now.
-- `repo` with a commit cannot see if a new SOPS file is a copy of an old version from git history. Such a copy still has the old inner key.
-- A key of a cloud gets STOP, because the file does not show the kind of lock.
-- It cannot know if ML-KEM stays safe. It checks that you use it.
+When you specify a commit, Peek checks for classical protection after that commit. For a file that used classical protection, each encrypted value must change. Git history must show a new data key for SOPS.
 
-## What the script does on your computer
+Peek checks changes on other branches too. An unchanged branch can still contain the old file. If a file disappears, Peek checks whether each value in the remaining files changed. A SOPS file added while an older file was present must have a new data key.
 
-- It runs the command that you give, with your rights.
-- If the command uses the proxy settings, the script stops it at its first message. It also stops the programs that the command started, but not a program that starts its own session.
-- If your command fails before it connects, `run` shows one line that it printed, at most 200 letters. It leaves out the password of an address, and the text after words such as `password=` or `token:`. It cannot know each form of a secret, so read that line before you share it.
-- It listens on `127.0.0.1` only, for one connection, for a few seconds. Another program on the same computer could connect first and spoil the answer.
-- `all` lets your command do its real work. A small proxy on `127.0.0.1` passes everything through until the command ends. It cannot open the traffic, because it does not have a key.
-- `all` temporarily stores the address, program name and up to 70 KB of encrypted traffic in each direction. It removes that data at the end. A report you requested stays on disk.
-- `all` does not show connections that stay on your own computer. A stranger on the network cannot record them.
-- If your command offers only old locks to a server, `all` sends that server a first message of its own. It does this after the command ends.
-- For plain HTTP, `all` passes on one request for each connection. It adds "Connection: close", so that your program opens a new one.
-- Do not start a service with `all`. It keeps the address of the proxy, so it cannot connect after the command ends.
-- While `all` runs, other people and programs on the same computer can use its proxy too. Then their connections are in your table.
-- `fix` downloads and starts newer images from the same place. It does not change your Dockerfile.
-- `image` runs a container without the start script of the image. Your variables and folders stay outside.
-- On Linux, that container uses the network of your computer. So check only images that you trust.
-- It writes to one new temporary folder, and it removes that folder at the end.
-- `PEEK_REPORT` can include private program names, hosts, ports and image IDs. Peek does not sign reports. Compare only trusted reports.
-- It does not send reports, and it does not look for updates.
-- The MCP server (`mcp/server.pl`) can check servers, SSH and the tools on this computer. It cannot start `run`, `all`, `image`, `fix` or `repo`.
-- The MCP server accepts only a kind of server, a host name and a port. It refuses an address with a user or a password. It starts the script without a shell in between.
-- For a database or a mail server, the script asks for encryption and hangs up. It does not log in. Some servers count this as a broken connection.
-- An address can hold a password. The script does not send it, and it does not show it in an answer. While the script runs, other programs on your computer can see the words of the command.
-- `repo` only reads. It does not use a key, open a locked file, change the repo or connect to the internet.
-- A repo of somebody else can have settings that start a program. `repo` switches off the ones that its git commands could use.
+## What the checks can miss
 
-## Which versions get fixes
+- `run` checks the first connection. Use `all` to follow a full command.
+- `all` can miss existing services such as Docker, short connections outside the proxy, UDP traffic including HTTP/3 and background processes from `sudo`.
+- Without a platform in the Dockerfile, `fix` tests the local default platform. Another build target can use different tools.
+- Peek resolves hostnames independently. Options such as `curl --resolve` can send the application to a different address.
+- DNS answers vary by time and location. Several servers can share an address. Peek checks the machines that respond during the test.
+- Without Perl, Peek checks one address. Without IPv6 connectivity it checks IPv4 only.
 
-We fix the newest version only.
+Peek stops a replay before the client authenticates the server. A server could announce a group without using it. Someone on the network path could change the reply. A full TLS handshake checks for such changes. Peek doesn't assess the certificate, subsequent encryption or other settings.
+
+`repo` checks [six file formats](docs/repo.md#it-knows-six-kinds-of-locked-files). It skips archives and Git LFS content. It cannot inspect missing commits or branches. Of the commits outside branches and tags, it reads only the newest stash.
+
+A changed encrypted value doesn't prove that the password changed. If someone renamed or deleted a file, Peek may lose track of its contents. A new SOPS file can reuse an old data key if someone copied it from Git history. Cloud key references omit the algorithm, so Peek returns STOP.
+
+Peek reports the key exchange group. It cannot judge the security of the underlying algorithm or its implementation.
+
+## What runs on your computer
+
+Peek runs commands with your permissions. Use test data and omit credentials. Other local programs can see command arguments while a process runs. Peek doesn't send credentials from a server address or show them in the result.
+
+### How `run` and `all` handle traffic
+
+`run` listens on `127.0.0.1` for a few seconds. Another local program could connect first and affect the result.
+
+When a command uses the proxy, `run` stops the command after its first message. It stops child processes unless they start their own session. If the command fails before connecting, Peek shows up to 200 characters from one output line. Peek removes common password and token formats. Review that line for other secrets before sharing it.
+
+`all` runs the command to completion through a local proxy. It forwards traffic without decrypting TLS. Other processes on the same computer can use this proxy and appear in the results. Don't start a service with `all`. The proxy stops when the command ends.
+
+- For each connection, Peek temporarily stores the address, program name and up to 70,000 bytes in each direction.
+- Peek removes its temporary directory on exit. A report you request stays on disk.
+- The check for connections outside the proxy excludes loopback traffic.
+- If the client offers only classical groups, Peek can contact the server separately after the command ends.
+- For plain HTTP, the proxy adds `Connection: close` and forwards one request per connection.
+
+### Containers, reports and integrations
+
+- `fix` downloads and starts newer images from the same source. It leaves the Dockerfile intact.
+- `image` skips the image's entry point. It doesn't mount your directories or pass your environment into the container.
+- On Linux the container shares the host network. Use only trusted images.
+- `PEEK_REPORT` can contain private program names, hosts, ports and image IDs. Reports lack signatures. Compare only trusted reports.
+- Peek doesn't upload reports or check for updates.
+- The local MCP server runs server, SSH and local tool checks. It cannot start `run`, `all`, `image`, `fix` or `repo`.
+- The MCP server accepts the server type, hostname and port. It rejects credentials and starts Peek without an intermediate shell.
+- For databases and mail servers, Peek requests encryption and disconnects without logging in. Some servers log a failed connection.
+- `repo` reads local Git data without a key. It doesn't decrypt files, change the repository or use the network.
+- Peek disables repository settings that could start programs through its Git commands.
+
+## Supported versions
+
+Only the latest version receives fixes.

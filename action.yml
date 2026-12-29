@@ -1,5 +1,5 @@
 name: peek-quantum
-description: Fail the job when a program, a container image or a server still uses encryption that a future quantum computer can open.
+description: Check post-quantum key exchange for an app, image or server. Fail the job on BAD or STOP.
 branding:
   icon: lock
   color: blue

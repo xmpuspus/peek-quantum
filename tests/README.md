@@ -1,10 +1,10 @@
-# The tests try to fool the script
+# Key exchange and repository checks
 
-`peek.sh` answers one question: which lock does this connection use? The tests give it honest, broken and dishonest programs and servers. It must never print GOOD for an old lock.
+The tests use valid, malformed and misleading messages. They check that `peek.sh` never reports GOOD for classical key exchange.
 
-## Run them
+## Run the tests
 
-From the main folder of the repo:
+Run the full test suite from the repo root.
 
 ```
 python3 -m unittest
@@ -12,46 +12,46 @@ python3 -m unittest
 
 You need Python 3.10 or newer. The tests take two or three minutes. Each one works in its own temporary folder and removes it at the end.
 
-On a small system without Python, run the short version:
+If Python is unavailable, run the short suite.
 
 ```
 sh tests/small.sh
 ```
 
-## Each file proves one part
+## Coverage by test file
 
-| File | What it proves |
+| File | Coverage |
 |---|---|
 | `test_reports.py` | The destination must match. The comparison ignores retries and stops for an incomplete run. |
-| `test_messages.py` | The reader finds the right lock in good messages. The right bytes in the wrong place, cut messages and wrong lengths do not fool it. A second reader in Python agrees on 1,200 damaged messages. |
-| `test_checks.py` | All checks give the right word, blame the right side, and end with the right number. This holds in every shell on the computer, with Perl and with `nc`. The script removes its files and stops the programs that it started, also after Control-C. A program that goes around `all` does not get a GOOD. |
-| `test_databases.py` | A database or a mail server gets the right plain words, and then the usual check. Small stand-ins refuse, break off, or do not encrypt. The answers do not repeat a password. |
-| `databases.sh` | The same check is right for real PostgreSQL, MySQL, MariaDB, Postfix and Dovecot, and OpenSSL sees the same lock. This one needs Docker and about 2 GB. |
-| `test_repo.py` | `repo` gives the right answer for real files of SOPS, age and gpg, and for small made-up ones of other tools. A repo cannot hide a file, start a program or get something from the internet. This one needs git and Perl. |
-| `test_real.py` | OpenSSL makes real connections in 20 combinations of settings, and the script reports the same lock from two messages. The samples from real programs give the right list too. This one needs OpenSSL 3.5 or newer. |
-| `test_docs.py` | The commands and numbers in the documentation are right. |
-| `test_mcp.py` | The MCP server gives the same answers as the script, to old and new clients. No input can start a command. |
-| `dockerfiles.py` | `fix` sees the same images as the real Docker in random Dockerfiles, and it changes only their lines. This one needs Docker. |
+| `test_messages.py` | Checks valid messages, group IDs in the wrong field, truncated messages and incorrect lengths. Compares 1,200 malformed messages with a separate Python parser. |
+| `test_checks.py` | Checks results, side attribution and exit codes in available shells with Perl and `nc`. Checks cleanup after Control-C. A connection that bypasses `all` cannot give GOOD. |
+| `test_databases.py` | Checks plaintext TLS requests for database and mail protocols. Simulates refusals, disconnects and servers without TLS. Checks that the command output omits passwords. |
+| `databases.sh` | Compares the groups Peek and OpenSSL report for PostgreSQL, MySQL, MariaDB, Postfix and Dovecot. Requires Docker and about 2 GB. |
+| `test_repo.py` | Checks real SOPS, age and gpg files and fixtures for other tools. Tests for skipped files, unintended process starts and network fetches. Requires git and Perl. |
+| `test_real.py` | Compares the groups reported by OpenSSL and Peek across 20 configurations. Checks group lists from real programs. Requires OpenSSL 3.5 or newer. |
+| `test_docs.py` | Checks examples, links and counts in the docs. |
+| `test_mcp.py` | Compares MCP and CLI results for old and new clients. Checks that MCP input cannot start a command. |
+| `dockerfiles.py` | Compares the images `fix` and Docker recognise in generated Dockerfiles. Checks that only image lines change. Requires Docker. |
 | `recorder.sh` | A packet recorder sees the same connections as `all`, for 20 real commands. [The last result](recorder.txt) has a date. This one needs Docker and about 12 GB, so GitHub does not run it. |
-| `small.sh` | The main checks also pass on small systems, such as Alpine and Fedora, with their own kind of `nc`. |
+| `small.sh` | Runs the main checks on Alpine and Fedora with their versions of `nc`. |
 
-GitHub runs the Python tests on macOS and Linux for each change, and the ones with containers only on Linux. It also runs the GitHub Action of this repo on real container images.
+GitHub runs the Python tests on macOS and Linux for each change. It runs container tests on Linux and tests the GitHub Action on real images.
 
 ## Where the samples come from
 
 `samples/` holds the first messages of eight real programs. [list.json](samples/list.json) shows which ones. `python3 -m tests.make_samples` collects them again.
 
-The samples hold a list of locks, random bytes, and the name `localhost` or `host.docker.internal`. We wrote four short files ourselves: three replies of a server and one plain request.
+The samples contain group lists, random bytes and the name `localhost` or `host.docker.internal`. Four fixtures are synthetic. Three are server replies and one is a plaintext request.
 
-`samples/locked.bundle` is a git repo with 13 branches. Each branch is one story, such as a move to a new key without `sops rotate`. The files come from real SOPS, age and gpg, and the values are made up. `sh tests/make_locked.sh` makes it again. That needs the three tools, but the tests do not.
+`samples/locked.bundle` has 13 git branches, each with a case such as changing recipients without `sops rotate`. The sample values are synthetic. `sh tests/make_locked.sh` rebuilds the bundle with SOPS, age and gpg. The test suite uses the bundle without those tools.
 
 ## See a test catch a mistake
 
-Copy `peek.sh`, break something in the copy, and point the tests at it:
+Copy `peek.sh`, make a deliberate error in the copy and point the tests at it.
 
 ```
 cp peek.sh /tmp/broken.sh
 PEEK=/tmp/broken.sh python3 -m unittest
 ```
 
-For example, change `type == "0033"` to `type == "002b"`. Then the script reads the wrong field, and many tests fail.
+For example, change `type == "0033"` to `type == "002b"`. Tests fail because Peek reads the wrong field.

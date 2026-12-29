@@ -74,7 +74,9 @@ class Server(Case):
                 done = self.peek("server", host)
                 # This server has one old lock. Another one can have more, so the words must not say "only P-256".
                 self.check("BAD", done, f"{host} accepts only old locks, such as {name}.\n", "Only its owner can change that.\n")
-                self.assertIn("  Somebody can record it now, and a quantum computer\n  can open it later.\n", done.stdout)
+                self.assertIn(
+                    "  A sufficiently powerful quantum computer can break\n  classical key exchange such as X25519 or P-256.\n", done.stdout
+                )
                 self.assertIn("peek-quantum#fixes\n", done.stdout)
 
     def test_many_servers(self):
@@ -639,6 +641,11 @@ class Program(Case):
         for groups, word in (((NEW, OLD), "GOOD"), ((OLD,), "BAD"), ((), "STOP")):
             done = self.peek("run", *self.client(hello(groups)), "PEEK", self.dir / "first", HTTPS_PROXY="http://127.0.0.1:9")
             self.check(word, done)
+            if word == "GOOD":
+                self.assertIn("offers post-quantum key exchange.", done.stdout)
+                self.assertIn("The server must select a post-quantum group.", done.stdout)
+            elif word == "BAD":
+                self.assertIn("did not offer a post-quantum group Peek recognizes.", done.stdout)
 
     def test_peek_as_a_part_of_a_word(self):
         with serve(picks(NEW)) as host:

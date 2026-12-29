@@ -1,6 +1,5 @@
 #!/bin/sh
-# peek-quantum: can somebody record this connection now,
-# and open it later with a quantum computer?
+# Peek checks post-quantum key exchange in TLS and SSH connections.
 #
 #   sh peek.sh                   the tools on this computer
 #   sh peek.sh server HOST...    one or more servers
@@ -23,7 +22,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.5.1, MIT License
+# Version 0.5.2, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -34,8 +33,8 @@
 
 fixes=https://github.com/xmpuspus/peek-quantum#fixes
 tools="ssh git curl wget openssl python3 node java ruby php go cargo gh docker kubectl aws"
-later="Somebody can record it now, and a quantum computer
-can open it later."
+quantum_risk="A sufficiently powerful quantum computer can break
+classical key exchange such as X25519 or P-256."
 
 paint() { if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then printf '\033[1;%sm%s\033[0m' "$1" "$2"; else printf %s "$2"; fi; }
 word() { case $1 in GOOD) paint 32 GOOD;; BAD) paint 31 BAD;; *) paint 35 STOP;; esac; }
@@ -638,7 +637,7 @@ check_server() {
           "With an older OpenSSL, the server cannot start again with that line.";;
         mysql) set -- "If it is yours, use MySQL 26.7 or newer. MariaDB needs OpenSSL 3.5.";;
       esac
-      bad "$at accepts only old locks$over, such as $(lock_name "$answer")." "$later" "Only its owner can change that." "$@";;
+      bad "$at accepts only old locks$over, such as $(lock_name "$answer")." "$quantum_risk" "Only its owner can change that." "$@";;
   esac
   [ -z "$start" ] || cannot "$at did not answer like a $what with encryption." "Is that the right kind of server, and the right port?"
   cannot "$at did not answer like a TLS server." "This check is for HTTPS and for other servers that start with TLS."
@@ -704,7 +703,7 @@ check_many() { # FILE WHAT
   if [ $unknown = 0 ]; then set -- "$2"; else set -- "$2" "I could not check $unknown of them."; fi
   what=$1; shift
   [ -z "$or" ] || set -- "$@" "Anybody on the way can read a connection without a lock today."
-  [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock$or." "$@" "$later" "Fixes: $fixes"
+  [ $old = 0 ] || bad "$old of $all $what use$(s $old) an old lock$or." "$@" "$quantum_risk" "Fixes: $fixes"
   [ $unknown = 0 ] || cannot "I could not check $unknown of $all $what."
   set --; ! cat "$tmp"/*.answer | grep -q '^  This is about the server\.' || set -- "For a database or a mail server, this is about the server." "Your app can still use an old lock, or no lock."
   [ $accepted = 0 ] || good "you accepted $accepted BAD, and I did not find another one in the list." "$@"
@@ -748,17 +747,17 @@ check_ssh() { # HOST, or options of ssh and HOST
     *mlkem*|*sntrup*) good "ssh and $host use a new lock, $picked.";;
     '') cannot "ssh and $host have no lock in common.";;
   esac
-  case $theirs in *mlkem*|*sntrup*) ;; *) bad "ssh and $host use an old lock, $picked." "$host has only old locks." "$later" "Fixes: $fixes";; esac
+  case $theirs in *mlkem*|*sntrup*) ;; *) bad "ssh and $host use an old lock, $picked." "$host has only old locks." "$quantum_risk" "Fixes: $fixes";; esac
   # Find a line that this ssh understands and that gives a new lock. An ssh that does not know a name in it stops working.
   fix="put this line at the top of ~/.ssh/config."
   case $* in *[Kk]ex[Aa]lgorithms*) fix="use this in place of your own option.";; -F*|*" -F"*) fix="put this line at the top of your file for -F.";; esac
   for line in ^mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com ^sntrup761x25519-sha512@openssh.com; do
     settings=$(ssh -o "KexAlgorithms=$line" -G "$@" 2>/dev/null) || continue
     case $(first_match "$(setting kexalgorithms)" "$theirs") in *mlkem*|*sntrup*) ;; *) continue;; esac
-    bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$later" \
+    bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$quantum_risk" \
       "Fix: $fix I tried it here." "  KexAlgorithms $line"
   done
-  bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$later" "Fixes: $fixes"
+  bad "ssh and $host use an old lock, $picked." "$host has a new lock, so the fix is on your side." "$quantum_risk" "Fixes: $fixes"
 }
 # SSH uses the first entry of your list that the server has too.
 first_match() { printf '%s\n%s\n' "$2" "$1" | awk 'NR == 1 { n = split($0, a, ","); for (i = 1; i <= n; i++) has[a[i]] = 1 }
@@ -926,8 +925,8 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   ours=$(list_age "$offered")
   [ "$ours" != unknown ] || cannot "$label offers only locks that I do not know."
   if [ "$mode" = direct ]; then
-    [ "$ours" != new ] || good "$label offers the new lock." "A real connection uses it only if the server accepts it too."
-    bad "$label offers only old locks." "$later" "Fixes: $fixes"
+    [ "$ours" != new ] || good "$label offers post-quantum key exchange." "The server must select a post-quantum group."
+    bad "$label did not offer a post-quantum group Peek recognizes." "$quantum_risk" "Fixes: $fixes"
   fi
   if [ "$own_proxy" ]; then answer=proxy
   else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port" "$offered"); split; fi
@@ -951,11 +950,11 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
         answer_to "$host" "$port" new
         if [ "$(lock_age "$answer")" = new ]; then
           first_peer BAD refused "program side at least" partial
-          bad "$label offers only old locks." "$host refused the replay and accepted the new lock in a separate check." "$later" "Fixes: $fixes"
+          bad "$label offers only old locks." "$host refused the replay and accepted the new lock in a separate check." "$quantum_risk" "Fixes: $fixes"
         fi
       fi
       first_peer BAD unconfirmed "program side at least" partial
-      bad "$label offers only old locks." "$problem, so I did not check that side." "$later" "Fixes: $fixes";;
+      bad "$label offers only old locks." "$problem, so I did not check that side." "$quantum_risk" "Fixes: $fixes";;
   esac
   # Which side has to change?
   answer_to "$host" "$port" new
@@ -969,7 +968,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
     *) side="program side at least" who="$label does not offer the new one. I could not find out if $host accepts it.";;
   esac
   first_peer BAD "$selected" "$side"
-  bad "$what" "$who" "$later" "Fixes: $fixes"
+  bad "$what" "$who" "$quantum_risk" "Fixes: $fixes"
 }
 nothing() {
   code=$(cat "$d/program.end" 2>/dev/null)
@@ -1041,7 +1040,7 @@ check_tools() { # WHAT ADDRESS_OF_THIS_COMPUTER LIST PREFIX...
   [ $all -gt 0 ] || cannot "I could not check any tool $what." "Give me a command, for example: sh peek.sh run curl https://example.com"
   if [ $unknown = 0 ]; then set --; else set -- "I could not check $unknown more."; fi
   how="Fixes: $fixes"; [ -z "$image" ] || how="To try a newer image: sh peek.sh fix $image"
-  [ $old = 0 ] || bad "$old of $all tools $what use$(s $old) an old lock." "$@" "$later" "$how"
+  [ $old = 0 ] || bad "$old of $all tools $what use$(s $old) an old lock." "$@" "$quantum_risk" "$how"
   [ $unknown = 0 ] || cannot "$all tools $what offer the new lock, but I could not check $unknown more."
   good "$all of $all tools $what offer the new lock."
 }
@@ -1360,7 +1359,7 @@ check_all() { # COMMAND...
   if [ "$missing" ]; then cannot "$missing" "$gap"; fi
   if [ "$old" != 0 ]; then
     [ -z "$gap" ] || printf 'Incomplete: %s\n' "$gap" | no_password
-    bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
+    bad "$old of $all connections use$(s "$old") an old lock or none." "$quantum_risk" "Fixes: $fixes"
   fi
   [ -z "$gap" ] || cannot "$gap"
   good "every connection that I saw during the run used the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
@@ -1804,7 +1803,7 @@ locked_files='
   my %far = map { $_ => 1 } map { @{$names{$_}} } keys %away; row("lfs", scalar keys %far);
   git("\n", sub { row("remote", $_[0]) }, "remote"); row("end", 1); close STDOUT or exit $code'
 
-# Which locked files in a git repo can a quantum computer open later?
+# Check how encrypted files in Git protect their keys.
 check_repo() { # [DIR [COMMIT]]
   dir=${1:-.} since=${2:-}
   case "$dir $since" in *://*) cannot "give me a folder, not an address." "If the repo is on a server, clone it first.";; esac   # it can have a token
@@ -1847,7 +1846,7 @@ check_repo() { # [DIR [COMMIT]]
     more=$((rotate + kept + early + moved + was + unsure))
     [ $more = 0 ] || set -- "I could not judge $more more."
     [ $same = 0 ] || set -- "$@" "SOPS seals the values with an inner key, and a new list of keys does not" "change that one. So the old lock in git history still opens the file."
-    set -- "$@" "Somebody can copy this repo now. A quantum computer can open $([ $old = 1 ] && echo it || echo them) later."
+    set -- "$@" "A sufficiently powerful quantum computer can break" "RSA and elliptic-curve protection for file keys."
     [ -z "$public" ] || set -- "$@" "For an .age file, it also needs your public key."
     bad "an old lock opens $old of $all locked files here." "$@" "Repair it in this order: move to a new key. For SOPS, run sops rotate." "Then change the passwords, because the old versions stay open." "Fixes: $fixes"
   fi

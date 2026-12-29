@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.xmpuspus/peek-quantum",
   "title": "peek-quantum",
-  "description": "Find servers, SSH and tools without post-quantum key exchange. Runs on your own computer.",
-  "version": "0.5.1",
+  "description": "Check post-quantum key exchange for TLS servers, SSH and local tools.",
+  "version": "0.5.2",
   "websiteUrl": "https://github.com/xmpuspus/peek-quantum",
   "repository": {
     "url": "https://github.com/xmpuspus/peek-quantum",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.1/peek-quantum.mcpb",
+      "identifier": "https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.2/peek-quantum.mcpb",
       "fileSha256": "the job in .github/workflows/registry.yml writes this",
       "transport": {
         "type": "stdio"

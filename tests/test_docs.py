@@ -61,25 +61,38 @@ class Docs(unittest.TestCase):
         self.assertEqual([f"{name} {version}" for name, version, *_ in page], [part.split("\n")[0] for part in parts])
         for (name, _, own, others), part in zip(page, parts, strict=True):
             servers = {}
-            for word, server in re.findall(r"^  (GOOD|BAD|STOP) +\S+ +(\S+)", part, re.M):
+            groups = {}
+            for word, server, group in re.findall(r"^  (GOOD|BAD|STOP) +\S+ +(\S+) +([^,\s]+)", part, re.M):
                 servers.setdefault(server, set()).add(word)
-            words = servers.pop(service.get(name), set())
+                if word != "STOP":
+                    groups.setdefault(server, set()).add(group)
+            api = service.get(name)
+            words = servers.pop(api, set())
+            expected = groups.pop(api, set())
             if name == "Copilot CLI":  # it did not reach this one, so there is a check of its own
-                self.assertIn(f"BAD: {service[name]} accepts only an old lock", last)
+                self.assertIn(f"BAD: {api} accepts only an old lock, X25519.", last)
                 self.assertFalse(words)
-                words = {"BAD"}
-            self.assertEqual(own.split()[0], "New" if words == {"GOOD"} else "Old" if "BAD" in words else "Not", name)
+                self.assertIn(f"separate check of `{api}`", own)
+                expected = {"X25519"}
+            if expected:
+                self.assertEqual({own.split()[0]}, expected, name)
+            else:
+                self.assertEqual(own, "Not reached", name)
             good = sum(words == {"GOOD"} for words in servers.values())
-            self.assertEqual(int((re.match(r"(\d+) with the new lock", others) or [0, 0])[1]), good, name)
+            self.assertEqual(int((re.match(r"(\d+) used X25519MLKEM768\b", others) or [0, 0])[1]), good, name)
             for server, words in servers.items():
                 self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
+                for group in groups.get(server, set()):
+                    self.assertIn(group, others.replace(".", " ").split(), (name, server, group))
 
     def test_recorder_number(self):
         *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]
         same, extra, missed, warned = map(int, total[:4])
         more = sum(int(row[2]) > 0 for row in rows)
         self.assertIn(
-            f"Both saw the same {same} connections](tests/recorder.txt). In {more} of the commands,", (ROOT / "README.md").read_text()
+            f"[{len(rows)} commands](tests/recorder.txt), Peek and a packet recorder both saw {same} connections. "
+            f"The recorder saw {missed} more across {more} commands.",
+            (ROOT / "README.md").read_text(),
         )
         self.assertEqual((len(rows), extra), (20, 0))
         # If the recorder saw more than "all", then "all" warned about it and did not say GOOD.
@@ -93,7 +106,7 @@ class Docs(unittest.TestCase):
             table = re.search(r"\| (?:Servers|Only an old lock) \|\n\|---\|---\|\n((?:\|.*\n)+)", text)[1]
             self.assertEqual(set(re.findall(r"`([^`]+)`", table)), old, page)
             self.assertIn(f"{len(rows)} servers", text)
-            self.assertRegex(text, rf"\b{len(rows) - len(old)} (of them )?accept the new lock")
+            self.assertRegex(text, rf"\b{len(rows) - len(old)} (of them )?accepted post-quantum key exchange")
 
     def test_survey_numbers(self):
         rows = list(csv.DictReader((ROOT / "survey/images.csv").read_text().splitlines()))

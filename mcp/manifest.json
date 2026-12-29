@@ -2,9 +2,9 @@
   "manifest_version": "0.3",
   "name": "peek-quantum",
   "display_name": "peek-quantum",
-  "version": "0.5.1",
-  "description": "Find the connections that somebody can record today and open later with a quantum computer.",
-  "long_description": "Checks which servers, SSH settings and tools on this computer use post-quantum key exchange (ML-KEM). It runs one shell file on your own computer. It does not need an account or a key, and it does not send reports.\n\nTry: \"Which of these servers can somebody record now and open later: github.com, gitlab.com, example.com?\"",
+  "version": "0.5.2",
+  "description": "Check which TLS servers, SSH connections and local tools support post-quantum key exchange.",
+  "long_description": "Peek checks which groups your client offers and which groups a server accepts. It runs locally without an account, a private key or a remote reporting service. Server and SSH checks contact the hosts you specify.",
   "author": {
     "name": "Xavier Puspus",
     "url": "https://github.com/xmpuspus"
@@ -42,7 +42,7 @@
     },
     {
       "name": "check_ssh",
-      "description": "Tests which key exchange your SSH settings give with a server."
+      "description": "Checks which key exchange method your SSH client and the server have in common."
     },
     {
       "name": "check_this_computer",

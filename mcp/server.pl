@@ -20,11 +20,11 @@ my @old = qw(2025-11-25 2025-06-18 2025-03-26 2024-11-05);    # these versions o
 my $new = "2026-07-28";                                       # this one does not
 my %me = (name => "peek-quantum", title => "peek-quantum", version => $version);
 
-my $limits = "This answer is only about recordings: can somebody record the connection now and open it later with a quantum computer? "
-  . "GOOD does not mean that the service is safe from hackers. BAD with an old lock does not mean that it is unsafe today. "
-  . "BAD without a lock does: anybody on the way can read it now. STOP means unknown. "
-  . "Not checked: the certificate, passwords, stored data and HTTP/3.";
-my $here_only = "These are the tools that this app can find. Your terminal can use other ones.";
+my $limits = "GOOD covers key exchange only. A sufficiently powerful quantum computer can break classical key exchange such as X25519. "
+  . "BAD can indicate classical key exchange or no encryption. Anyone on the network path can read unencrypted traffic. "
+  . "STOP means the check was inconclusive. Peek does not check certificates, passwords, stored data or HTTP/3.";
+my $here_only = "This app and your terminal may use different copies of the same tool.";
+
 my $host = {type => "string", description => "A host name, with a port if it is not the usual one. Example: example.com:8443. "
   . "For a database or a mail server, put its kind in front: postgres, mysql, smtp or imap. Example: postgres://db.example.com:5432. "
   . "Never give a user, a password or anything that comes after the port."};
@@ -35,7 +35,7 @@ my @tools = (
     name => "check_servers",
     title => "Check web, database and mail servers for post-quantum key exchange",
     description => "Tests if each server accepts post-quantum key exchange (ML-KEM) over TLS, from this computer. "
-      . "It does not log in. For a database, the answer is about the server, and the app can still use something older. It sends up to three first messages to each address of a server and hangs up. It does not judge the security of the service.",
+      . "Peek sends up to three TLS ClientHello messages per address without logging in. A database client can negotiate a different group.",
     inputSchema => {type => "object", properties => {servers => {type => "array", items => $host, minItems => 1, maxItems => 16}},
       required => ["servers"], additionalProperties => JSON::PP::false},
     annotations => \%online,
@@ -43,8 +43,8 @@ my @tools = (
   {
     name => "check_ssh",
     title => "Check SSH with one server",
-    description => "Tests which key exchange the SSH settings of this computer give with one server. It does not log in. "
-      . "If the settings are the cause of an old one, the answer has the line that fixes them.",
+    description => "Checks which key exchange method the local SSH client and the server have in common without logging in. "
+      . "Peek suggests a local setting when the client can use a post-quantum method.",
     inputSchema => {type => "object", properties => {server => {type => "string", description => "Example: github.com"}},
       required => ["server"], additionalProperties => JSON::PP::false},
     annotations => \%online,

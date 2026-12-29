@@ -1,20 +1,20 @@
-# A password in git can stay open to an old key
+# Git history can preserve an old key’s access to secrets
 
-Some teams keep passwords in git, in **locked files**. A tool such as SOPS or age encrypts the file, and only a person with the right key can open it. So everybody can copy the repo, but the passwords stay secret.
+SOPS and age encrypt files so teams can store secrets in git and share the repo with people who lack the decryption key.
 
-That works against the computers of today. But such a file can have an old lock, such as X25519 or RSA. Then somebody can copy the repo now, keep it, and open the file when a large quantum computer exists. They do not need to record a connection.
+A sufficiently powerful quantum computer can break the X25519 key exchange or RSA encryption used to protect some file keys. The repository already has the encrypted data.
 
 ```sh
 sh peek.sh repo
 ```
 
-This reads each version of each file in the git repo of this folder, also from old commits. It does not need your key, and it does not open a file. It does not send anything.
+The command checks versions of files in the current git repo, including old commits. It reads encryption metadata locally without your key.
 
-## `sops updatekeys` does not lock out the old key
+## `sops updatekeys` keeps the same file encryption key
 
-SOPS seals the values in a file with an **inner key**. Then it locks one copy of that inner key for each person. When you change the list of keys and run `sops updatekeys`, SOPS makes new copies. The inner key stays the same, and git history still has the old copy.
+SOPS encrypts the values with an inner key. It encrypts a copy of that key for each recipient. When you change recipients and run `sops updatekeys`, SOPS replaces the recipient copies but keeps the same inner key. Git history still has the old recipient copies.
 
-So the old key can open the file of today, and also a password that you change later. We tried it with sops and age. [This script](../survey/sops.sh) does it again. This is a part of [the result](../survey/sops.txt):
+The old recipient can still access passwords added after the update because the file uses the same inner key. [The test script](../survey/sops.sh) reproduces [the recorded result](../survey/sops.txt) with SOPS and age.
 
 ```
 == Then change both passwords
@@ -28,40 +28,40 @@ The old key, the file of today, and the old lock from git history:
   mail_password: made-up-2
 ```
 
-`sops` itself refuses the old key, so the change looks complete. But somebody who can open the old lock from git history gets the inner key, and it opens the new passwords too.
+SOPS refuses the old recipient key when asked to open the current file. The old recipient entry is still present in git history.
 
-The same is true when a person leaves the team. `sops updatekeys` takes their key off the list. But they can still get the inner key from an old copy.
+The same risk applies when a recipient leaves the team. Removing their entry with `sops updatekeys` leaves the underlying file key unchanged.
 
-## Repair it in this order: new key, `sops rotate`, new passwords
+## Repair it in this order, new key, `sops rotate`, new passwords
 
-1. Make a new key. `age-keygen` of age 1.4 makes one with the new lock. Its public part starts with `age1pq1`.
+1. Make a new key with `age-keygen` from age 1.4. The public key starts with `age1pq1`.
 2. Put only the new public key into `.sops.yaml`, and run `sops updatekeys` for each file.
 3. Run `sops rotate -i` for each file. This makes a new inner key. Commit the files.
 4. Change each password at the service that uses it, and put the new one into the file. Commit again.
 
-If you change the passwords before step 3, the old key can open the new ones. If you leave out step 4, git history still has the same passwords under the old lock.
+If you change passwords before step 3, the new passwords still use the old inner key. If you skip step 4, git history keeps the current passwords under the old key.
 
-Keep steps 3 and 4 in two commits. In one commit, git shows the same with `sops rotate` and without it. Then the answer is STOP. If that happened, run `sops rotate` again, commit, and change the passwords again.
+Commit steps 3 and 4 separately. With both changes in one commit, Peek cannot distinguish a password change from a key rotation and reports STOP. If you combined them, rotate again, commit, then change the passwords again.
 
-Then give the script the commit from step 3. It is the last one before the new passwords:
+Give Peek the rotation commit from step 3. This must be the last commit before you changed the passwords.
 
 ```sh
 sh peek.sh repo . 1a2b3c4
 ```
 
-Now it ignores older versions. If a file had an old lock, each value in it must change after that commit. If one did not, the answer is STOP. The answer is also STOP if git does not show that you ran `sops rotate`.
+Peek skips older versions. For a file that used classical encryption, each value must change after the rotation commit. Peek reports STOP for unchanged values or when Git history lacks a separate key rotation.
 
-The script also looks at files that somebody changed on another branch or behind a tag. If the last version there still has the old inner key or an old value, the file gets its own line. It shows the name of the branch, for example `app.yaml on release`. This is also true for a branch that you merged, if the merge kept the file of your branch. If you do not need the other branch any more, delete it.
+Peek checks versions on other branches and tags. It reports a separate line for the last version with an old inner key or value, for example `app.yaml on release`. This includes a merged branch when the merge kept your branch’s version. Remove obsolete branches.
 
 Two things count as history, so they do not get a line. One is a branch that still has the same old file as your commit. The other is a tag on an older commit of this branch. Their passwords are the old ones, so change all of them at the service, and do not use that branch or tag any more.
 
-Do step 3 also for a file that never had an old lock, if it came into the repo after the first old one. It can be a copy of the old file with another password, and such a copy has the same inner key. Git does not show that.
+If a file first appeared after the first vulnerable file, run step 3 for it even if it always listed a new recipient. Git history cannot tell whether it copied the old inner key.
 
-After the repair, do not start a new file from an old version in git history, because it brings the old inner key back. The script cannot tell such a copy from a new file, so the answer can be a wrong GOOD.
+After the repair, avoid creating a file from an old version in git history. That can reuse the old inner key and lead to a false GOOD.
 
-A file that `age` locked on its own does not need `sops rotate`. Lock the new password with the new key. Do not only lock the old password again.
+For a standalone `age` file, change the password and encrypt it with the new key. The `sops rotate` step applies only to SOPS files.
 
-We tried this with sops 3.13.3 and age 1.4.0 on 25 December 2026.
+The test used sops 3.13.3 and age 1.4.0 on 25 December 2026.
 
 ## Each file gets one line
 
@@ -81,7 +81,7 @@ We tried this with sops 3.13.3 and age 1.4.0 on 25 December 2026.
 
 If the script does not find a locked file, the answer is STOP too.
 
-A passphrase counts as safe here, because a quantum computer does not help much against a long one. A short one is easy to guess without such a computer.
+Peek counts passphrase protection as GOOD. That classification assumes a strong passphrase. A short passphrase can be easy to guess on a classical computer.
 
 ## It knows six kinds of locked files
 
@@ -95,26 +95,26 @@ A passphrase counts as safe here, because a quantum computer does not help much 
 | A key of a cloud in SOPS or eyaml, eyaml with gpg, git-crypt, a file of gpg, S/MIME | STOP. The file does not show enough |
 | A file in Git LFS with a name such as `backup.age` or `secrets.json` | STOP. The repo does not have the file itself |
 
-To open an `.age` file later, somebody also needs your public key. A SOPS file with an age key has that public key inside. With a gpg key, it has only a short number of the key.
+An `.age` file omits the recipient's public key. SOPS includes that key for age recipients. For GPG recipients, SOPS includes only a short key ID.
 
 ## A GOOD is about this copy of the repo
 
 - **Other branches.** Your clone can miss branches and pull requests. The answer shows a `git fetch` line that gets them. If that line has the word `REMOTE`, the name of the remote has odd characters. If you did not choose it, do not type it. Make a new clone from an address that you know, and check the new clone.
-- **Other copies.** If you remove an old version from git, a copy of somebody else still has it. So change the password.
-- **Your steps.** The script cannot see if a new value is a new password.
-- **Commits without a branch.** If you delete a branch, its commits can stay in the repo for a while. The script does not read them. Of your stashes, it reads only the newest one.
-- **Files that it does not read.** These are compressed files, files in Git LFS, and files that are not in a commit. If a file in Git LFS has an ordinary name, such as `app.yaml`, you can still get GOOD, with a note. It finds a locked file inside another file only in common forms, such as a Kubernetes Secret.
-- **Big files.** If a file over 2 MB can have a lock, the answer is STOP. If its first part already shows an old lock, the answer is BAD. A binary `.age` file can have any size.
-- **Submodules.** If the repo has one, the answer is STOP. Check it on its own.
+- **Other copies.** Removing an old version from git can leave copies elsewhere. Change the password at the service.
+- **Password changes.** Peek checks for a changed value. The password change itself happens at the service.
+- **Unreferenced commits.** Commits can stay in git after you remove a branch. Peek skips them and reads only the newest stash.
+- **Files outside the scan.** Peek skips archives, Git LFS contents and files outside commits. An ordinary LFS name like `app.yaml` can give GOOD with a note. Peek checks embedded ciphertext only in known formats such as Kubernetes Secrets.
+- **Large files.** Peek reports STOP for an unclassified file over 2 MB with a name that can refer to encrypted values. An old method in its header gives BAD. Peek checks binary `.age` files of any size.
+- **Submodules.** Peek reports STOP for a repo with a submodule. Check the submodule separately.
 - **Other secrets.** It does not find a password that is not locked, and it does not know each tool. It cannot see who has your keys.
 
-## A repo of somebody else cannot start a program
+## Peek disables Git settings that can start programs
 
-The settings in `.git/config` can start programs. The script switches off the ones that its git commands could use. [The tests](../tests/test_repo.py) try more than 20 of them. The script also does not get missing files from the internet. It shows odd characters in a file name as numbers.
+Peek disables settings in `.git/config` that its git commands could use to start programs. [The tests](../tests/test_repo.py) cover more than 20 settings. Peek skips network fetches for missing files and shows unusual file-name characters as numbers.
 
 Other git commands do not switch these settings off. If you do not trust the folder, do not run `git fetch` in it.
 
-A setting can also give git a file that never ends, and then git can take all the memory of your computer. The script switches those settings off too. If an `include` setting leads to a pipe, git waits. Then stop it with Control-C.
+Peek disables settings that direct Git to an unbounded file and could exhaust memory. If an `include` points to a pipe and Git stalls, press Control-C.
 
 If the folder belongs to another user, git refuses to read it, and the answer is STOP with the words of git.
 
@@ -129,6 +129,6 @@ GitHub Actions gets only the last commit, unless you ask for more. Without the o
 - run: sh peek.sh repo
 ```
 
-If you did the repair above, put the commit from its step 3 into that line too: `sh peek.sh repo . 1a2b3c4`. Without it, this step gives STOP each time.
+If you rotated the file keys, pass the commit from step 3 with `sh peek.sh repo . 1a2b3c4`. The check needs that commit to clear STOP after rotation.
 
 This needs a copy of `peek.sh` in your repo. The Action of this project does not have an input for it.
