@@ -68,7 +68,7 @@ sh survey/servers.sh
 
 On 24 December 2026, we ran five agents with `sh peek.sh all`, each in a clean container for up to 25 seconds. We used a dummy key to prevent real work. [Recorded connections](agents.txt)
 
-- For Copilot CLI, `api.github.com` offered only classical groups.
+- For Copilot CLI, `api.github.com` selected X25519.
 - For Codex, `git` made the two connections using classical key exchange. Git offered only classical groups, and the separate check of `github.com` found only classical support.
 - Copilot CLI and OpenCode did not reach an AI service with this key. We checked the Copilot CLI endpoint separately.
 - "Did not connect" means Peek did not record the server’s group choice.

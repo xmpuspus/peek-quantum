@@ -55,6 +55,9 @@ def always(data):
     return answer
 
 
+RISK = "A sufficiently powerful quantum computer can break\n  classical key exchange such as X25519 or P-256."
+
+
 class Server(Case):
     def test_new_lock(self):
         with serve(picks(NEW, OLD)) as host:
@@ -87,7 +90,12 @@ class Server(Case):
             rows = [line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "127.0.0.1" in line]
             self.assertEqual(rows, ["GOOD", "BAD", "GOOD"], "in the order of the words")
             self.check(
-                "BAD", done, "1 of 4 servers uses an old lock.", "I could not check 1 of them.", '  STOP  "-x" is not a server address'
+                "BAD",
+                done,
+                "1 of 4 servers uses an old lock.",
+                RISK,
+                "I could not check 1 of them.",
+                '  STOP  "-x" is not a server address',
             )
             self.check("GOOD", self.peek(new, new), "all 2 servers use the new lock.")
             self.check("GOOD", self.peek("server", *[new] * 19), "all 19 servers")
@@ -527,7 +535,7 @@ class Program(Case):
             ((OLD,), (0x18,), ["offers only old locks.", "127.0.0.1 refuses the connection, so I did not check that side."]),
         ):
             with self.subTest(program), serve(picks(*server)) as host:
-                self.check("BAD", self.peek("run", *self.client(hello(program)), host, self.dir / "first"), *texts)
+                self.check("BAD", self.peek("run", *self.client(hello(program)), host, self.dir / "first"), RISK, *texts)
 
     def test_the_server_gets_the_same_bytes(self):
         first, seen = hello((0x0A0A, NEW, OLD), after=extension(21, bytes(range(256)) * 5)), []
@@ -757,11 +765,19 @@ class Whole(Case):
     def test_each_connection_gets_a_line(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
             done = self.both(new, new, old)
-            self.check("BAD", done, "Your command made 3 connections:", "1 of 3 connections uses an old lock or none.")
+            self.check(
+                "BAD", done, "Your command made 3 connections:", "1 of 3 connections had a classical group or unencrypted traffic.", RISK
+            )
             self.assertRegex(done.stdout, rf"  GOOD  \S+ +{new} +X25519MLKEM768, 2 times\n")
             self.assertRegex(done.stdout, rf"  BAD   \S+ +{old} +X25519, server side\n")
             self.assertEqual(done.stdout.count("got b"), 3, "the command must get its answers")
-            self.check("GOOD", self.both(new), "Your command made 1 connection:", "every connection that I saw", "I can miss a program")
+            self.check(
+                "GOOD",
+                self.both(new),
+                "Your command made 1 connection:",
+                "the first server reply selected a post-quantum group",
+                "I can miss a program",
+            )
             self.check("BAD", self.both(new, groups=(OLD,)), "X25519, program side\n")
             self.check("BAD", self.both(old, old, groups=(OLD,)), "X25519, both sides, 2 times\n")
             tries = []
@@ -1107,7 +1123,7 @@ else:
                 os.killpg(run.pid, signal.SIGINT)
             text = run.communicate(timeout=20)[0]
             self.assertIn("heard 2\n", text)
-            self.assertIn("GOOD: every connection that I saw", text)
+            self.assertIn("GOOD: the first server reply selected a post-quantum group", text)
             self.assertEqual(run.returncode, 0)
             # Even if the child handles the interrupt, a saved report must not pass a comparison.
             env["PEEK_REPORT"] = str(self.dir / "interrupted")
@@ -1584,7 +1600,10 @@ class Ssh(Case):
             (new, (old,), "STOP", "have no lock in common"),
         ):
             with self.subTest(mine=mine, theirs=theirs), self.server(*theirs) as host:
-                self.check(word, self.peek("ssh", "x", path=self.fake(mine, host)), text)
+                done = self.peek("ssh", "x", path=self.fake(mine, host))
+                self.check(word, done, text)
+                if word == "BAD":
+                    self.assertIn(RISK, done.stdout)
 
     def test_the_line_that_fixes_it(self):
         # An ssh that stops at a name that it does not know, like the real one. So we must not give it a line with that name.
@@ -1607,7 +1626,7 @@ if [ "$1" = -o ]; then
 fi
 printf 'hostname {name}\nport {port}\nkexalgorithms %s\n' "$mine"""
                 done = self.peek("ssh", "x", path=self.path("perl", "nc", ssh=ssh + '"'))
-                self.check("BAD", done, f"use an old lock, {old}.", "so the fix is on your side.")
+                self.check("BAD", done, f"use an old lock, {old}.", "so the fix is on your side.", RISK)
                 self.assertEqual([text for text in done.stdout.splitlines() if "KexAlgorithms" in text], [f"  {line}"] if line else [])
 
     def test_an_address_of_git(self):
@@ -1840,9 +1859,9 @@ class Tools(Case):
         fakes["ssh"] = "echo kexalgorithms curve25519-sha256,mlkem768x25519-sha256"
         path = self.path("perl", "nc", "xcode-select", **fakes)
         for shell in SHELLS[1:]:
-            self.assertIn("2 of 3 tools on this computer use an old lock.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
+            self.assertIn("2 of 3 tools on this computer failed the local check.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
         done = self.peek(path=path, wait=5)
-        self.check("BAD", done, "2 of 3 tools on this computer use an old lock.", "I could not check 1 more.")
+        self.check("BAD", done, "2 of 3 tools on this computer failed the local check.", "I could not check 1 more.", RISK)
         lines = {line.split()[1]: line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "/bin" in line}
         self.assertEqual(lines, {"ssh": "BAD", "git": "BAD", "curl": "GOOD", "node": "STOP"})
         self.assertIn("puts an old one first", done.stdout)
@@ -1852,13 +1871,13 @@ class Tools(Case):
         fakes["wget"] = f'[ "$1" != --no-proxy ] || exit 1\n{fakes["wget"]}'  # as BusyBox does
         path = self.path("perl", "nc", **fakes)
         done = self.peek(path=path, wait=5, HOME=str(self.dir))
-        self.check("GOOD", done, "3 of 3 tools on this computer offer the new lock.", f"curl      ~/{path.split('/')[-1]}/curl\n")
+        self.check("GOOD", done, "3 of 3 tools on this computer passed the local check.", f"curl      ~/{path.split('/')[-1]}/curl\n")
         self.assertNotIn(str(self.dir), done.stdout, "a screenshot must not show the name of the user")
 
     def test_one_unknown_tool_is_not_good(self):
         fakes = self.tools(curl=(NEW, OLD), git=None)
         done = self.peek(path=self.path("perl", "nc", "xcode-select", **fakes), wait=5)
-        self.check("STOP", done, "1 tools on this computer offer the new lock, but I could not check 1 more.")
+        self.check("STOP", done, "1 of 2 tools on this computer passed the local check. I could not check 1 more.")
 
     def test_tools_do_not_load_files_from_here(self):
         self.write("socket.py", f"open({str(self.dir / 'loaded')!r}, 'w')\nraise SystemExit(1)")
@@ -1944,7 +1963,7 @@ esac"""
             "GOOD  curl",
             "GOOD  ssh",
             "BAD   git",
-            "1 of 3 tools in has-tools uses an old lock.",
+            "1 of 3 tools in has-tools failed the local check.",
             "not your app",
             "sh peek.sh fix has-tools",
         )

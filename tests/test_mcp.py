@@ -58,6 +58,10 @@ class Mcp(Case):
                 self.assertEqual((result["isError"], result["structuredContent"]["answer"]), (False, word))
                 self.assertIn(f"{word}: ", result["content"][0]["text"])
                 self.assertIn("GOOD covers key exchange only.", result["content"][0]["text"])
+                self.assertIn(
+                    "A sufficiently powerful quantum computer can break classical key exchange such as X25519.",
+                    result["content"][0]["text"],
+                )
                 self.assertIn("Anyone on the network path can read unencrypted traffic.", result["content"][0]["text"])
 
     def test_a_database(self):

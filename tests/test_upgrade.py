@@ -22,6 +22,19 @@ class Upgrade(Case):
         for name, digest in entries.items():
             self.assertEqual(hashlib.sha256((draft / name).read_bytes()).hexdigest(), digest)
 
+    def test_invalid_version(self):
+        dest = self.dir / "result"
+        done = subprocess.run(
+            ["sh", ROOT / "upgrade.sh", self.dir, "owner", "invalid", dest],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 2)
+        version = (ROOT / "CHANGELOG.md").read_text().split("## ", 1)[1].split()[0]
+        self.assertIn(f"Give a release number such as {version}.", done.stderr)
+        self.assertFalse(dest.exists())
+
     def test_output(self):
         self.write("check.sh", "exit 2")
         self.write(

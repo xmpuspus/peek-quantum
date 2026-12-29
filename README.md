@@ -12,6 +12,8 @@ We used the `bookworm` and `trixie` builds for Linux on arm64. [Compare the imag
 
 [Check your app](#compare-your-app-before-and-after-an-upgrade) · [Fix a BAD result](#fixes) · [Read the source](peek.sh) · [Check the release signature](docs/upgrade.md)
 
+<a name="try-the-two-python-images"></a>
+
 ## Reproduce the pip test
 
 On macOS or Linux, run the following commands with Docker or Podman. Use images you trust. The Bookworm check returned exit code 1 in our test. The Trixie check returned 0.
@@ -36,6 +38,8 @@ The hybrid group `X25519MLKEM768` combines X25519 with [ML-KEM](https://csrc.nis
 
 [NIST explains the limits of current quantum computers](https://www.nist.gov/cybersecurity-and-privacy/what-post-quantum-cryptography). A BAD result for classical key exchange doesn't mean anyone decrypted the session. Plain HTTP already exposes the data.
 
+<a name="did-your-upgrade-work"></a>
+
 ## Compare your app before and after an upgrade
 
 Test the program that makes the request. In 7 of 38 images we checked, [the language runtime and OpenSSL gave different results](survey/images.csv). For example, Java 21 offered only classical key exchange in an image where OpenSSL offered post-quantum key exchange.
@@ -54,7 +58,7 @@ sh peek.sh compare before.tsv after.tsv
 | Result | Exit code | What to check |
 |---|---|---|
 | GOOD | 0 | The connection passed the selected check. In a comparison, IMPROVED marks a destination that now passes. |
-| BAD | 1 | Peek found classical key exchange or plain HTTP. Check the client or server named in the output. REGRESSION marks a new BAD result. |
+| BAD | 1 | Peek found a classical offer without a recognized post-quantum group, a classical selection or unencrypted traffic. Check the client or server named in the output. REGRESSION marks a new BAD result. |
 | STOP | 2 | Peek could not finish the check. Check the destination and look for incomplete reports before you retry. |
 
 ### Choose what to measure
@@ -63,7 +67,7 @@ sh peek.sh compare before.tsv after.tsv
 |---|---|
 | Whether the client offers a post-quantum group Peek recognizes | Use `PEEK` as the hostname, as in the pip test. |
 | Which group a server selects in a replay | `run` replays the first TLS message to the server and stops before the handshake finishes. |
-| Which connections a test suite makes | `all` lets the command finish and reports the connections it observed. |
+| Which connections a test suite makes | `all` lets the command finish. It reports the first server response for each observed TLS connection. |
 | Which group a completed request used | Pass the group from a trusted application test to `app`. The [Go example](example/go/report.go) reads it from an HTTPS response. |
 
 For example, run this from the root of a Node.js project you trust.
@@ -200,7 +204,7 @@ We ran five coding agents in clean containers on 24 December 2026. We used place
 | Codex 0.180.0 | X25519MLKEM768 | 2 used X25519MLKEM768. Git used P-256 for `github.com` |
 | Copilot CLI 1.0.129 | X25519 in a separate check of `api.githubcopilot.com` | X25519 for `api.github.com` |
 | Gemini CLI 0.74.1 | X25519MLKEM768 | 1 used X25519MLKEM768 |
-| OpenCode 1.19.6 | Not reached | 2 connection attempts failed |
+| OpenCode 1.19.6 | Not reached | 2 destinations returned STOP |
 
 Copilot CLI and OpenCode didn't reach their API endpoints during the runs. We tested the Copilot endpoint separately. An authenticated session may contact more services. See [the connection log](survey/agents.txt) or [the test script](survey/agents.sh).
 

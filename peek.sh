@@ -1040,9 +1040,9 @@ check_tools() { # WHAT ADDRESS_OF_THIS_COMPUTER LIST PREFIX...
   [ $all -gt 0 ] || cannot "I could not check any tool $what." "Give me a command, for example: sh peek.sh run curl https://example.com"
   if [ $unknown = 0 ]; then set --; else set -- "I could not check $unknown more."; fi
   how="Fixes: $fixes"; [ -z "$image" ] || how="To try a newer image: sh peek.sh fix $image"
-  [ $old = 0 ] || bad "$old of $all tools $what use$(s $old) an old lock." "$@" "$quantum_risk" "$how"
-  [ $unknown = 0 ] || cannot "$all tools $what offer the new lock, but I could not check $unknown more."
-  good "$all of $all tools $what offer the new lock."
+  [ $old = 0 ] || bad "$old of $all tools $what failed the local check." "Check the TLS groups each client offers and the first method in your SSH settings." "$@" "$quantum_risk" "$how"
+  [ $unknown = 0 ] || cannot "$all of $((all + unknown)) tools $what passed the local check. I could not check $unknown more."
+  good "$all of $all tools $what passed the local check."
 }
 
 check_computer() {
@@ -1359,10 +1359,10 @@ check_all() { # COMMAND...
   if [ "$missing" ]; then cannot "$missing" "$gap"; fi
   if [ "$old" != 0 ]; then
     [ -z "$gap" ] || printf 'Incomplete: %s\n' "$gap" | no_password
-    bad "$old of $all connections use$(s "$old") an old lock or none." "$quantum_risk" "Fixes: $fixes"
+    bad "$old of $all connections had a classical group or unencrypted traffic." "$quantum_risk" "Fixes: $fixes"
   fi
   [ -z "$gap" ] || cannot "$gap"
-  good "every connection that I saw during the run used the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
+  good "the first server reply selected a post-quantum group on each observed connection." "I can miss a program that ignores the proxy, and a service such as Docker."
 }
 
 # ---- A fix that we tried ----

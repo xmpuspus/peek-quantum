@@ -41,6 +41,19 @@ class Docs(unittest.TestCase):
         self.assertEqual(re.search(r"^## (\S+)$", (ROOT / "CHANGELOG.md").read_text(), re.M)[1], version)
         used = {v for p in PAGES for v in re.findall(r"xmpuspus/peek-quantum@v([\d.]+)", p.read_text())}
         self.assertEqual(used, {version})
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn(f"releases/download/v{version}/peek.sh", readme)
+
+    def test_pip_demo(self):
+        readme = (ROOT / "README.md").read_text()
+        demo = (ROOT / "demo/python.md").read_text()
+        tape = (ROOT / "demo/hero.tape").read_text()
+        for tag, code in (("bookworm", 1), ("trixie", 0)):
+            image = f"python:3.12-slim-{tag}"
+            for source in (readme, demo, tape):
+                self.assertIn(image, source)
+            self.assertIn(f"{tag}:{code}", demo)
+        self.assertIn("The Bookworm check returned exit code 1 in our test. The Trixie check returned 0.", readme)
 
     def test_the_example_line_for_a_tool(self):
         example = blocks(ROOT / "CONTRIBUTING.md", "sh")[0]
@@ -80,10 +93,15 @@ class Docs(unittest.TestCase):
                 self.assertEqual(own, "Not reached", name)
             good = sum(words == {"GOOD"} for words in servers.values())
             self.assertEqual(int((re.match(r"(\d+) used X25519MLKEM768\b", others) or [0, 0])[1]), good, name)
+            if servers and all(words == {"STOP"} for words in servers.values()):
+                self.assertEqual(others, f"{len(servers)} destinations returned STOP")
             for server, words in servers.items():
                 self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
                 for group in groups.get(server, set()):
-                    self.assertIn(group, others.replace(".", " ").split(), (name, server, group))
+                    if "BAD" in words:
+                        self.assertIn(f"{group} for `{server}`", others, name)
+                    else:
+                        self.assertIn(f"used {group}", others, name)
 
     def test_recorder_number(self):
         *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]

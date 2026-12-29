@@ -15,7 +15,7 @@ With `run`, Peek stops the program at its ClientHello and replays it to the serv
 
 After a refusal, a separate check can show what the server accepts. Peek marks the report partial because replay did not finish and refuses older reports that mark a refusal as complete. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
 
-With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
+With `all`, the program runs to the end. Peek reads the first TLS reply, which can request a new key share before the handshake finishes. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
 
 With `PEEK` as the host, Peek reports whether the app offers a post-quantum group it recognizes. A server check reports what the server accepts from Peek. Use an application report for the group the app negotiated.
 

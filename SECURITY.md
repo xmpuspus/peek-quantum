@@ -12,8 +12,8 @@ Include the command, output, operating system and client and server versions. Re
 | `expect` | Peek found a result for the requested hostname and port. The underlying check determines what it measured. |
 | `compare` | The second report contains only GOOD rows and covers each earlier program and destination. |
 | `app` | The application reported a post-quantum group. Peek trusts the supplied value. |
-| `all` | Each connection in the table used post-quantum key exchange. |
-| `run` or `image` with `PEEK`, `image` without a command, or no arguments | The client offered post-quantum key exchange. The server still has to select it. |
+| `all` | The first server reply for each observed connection selected a post-quantum group. Peek cannot confirm that the handshake finished. |
+| `run` or `image` with `PEEK`, `image` without a command, or no arguments | TLS clients offered a post-quantum group. For local SSH, Peek checked the first method in the client settings. |
 | `server` | The server accepted a post-quantum group with a typical client message size. Peek checks up to 16 addresses that respond. |
 | Database or mail server | The server accepted a post-quantum group. Your application may use a different group or connect without encryption. |
 | `ssh` | The first method in your SSH preferences that the server accepts supports post-quantum key exchange. |
