@@ -770,14 +770,27 @@ class Whole(Case):
             self.assertRegex(self.peek("all", "sh", "-c", many).stdout, r"\n  GOOD  [A-Za-z]\S+ +\S+ +X25519MLKEM768, 9 times\n")
 
     def test_never_good_when_something_is_missing(self):
-        with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar, serve(picks(NEW)) as gone:
-            pass
         with serve(picks(NEW, OLD)) as new, serve(always(reply(NEW))) as liar:
             self.check("STOP", self.both(new, after="; exit 3"), "Your command ended with code 3")
             self.check("STOP", self.both(liar, groups=(OLD,)), "could not tell")
             with serve(always(reply(0x6399))) as draft:
                 self.check("STOP", self.both(draft, groups=(0x6399, OLD)), "X25519Kyber768Draft00, an old draft")
-            self.check("STOP", self.both(new, gone, after="; exit 0"), "did not connect", "I could not check 1 of 2")
+            # One client makes both requests. Short-lived children can cause a different warning on Linux.
+            python, client = self.client()
+            with Path(client).open("a") as script:
+                script.write(r"""
+s.close()
+with socket.create_connection((host, int(port)), 15) as second:
+    second.sendall(f"CONNECT {sys.argv[3]} HTTP/1.1\r\n\r\n".encode())
+    print(second.makefile("rb").readline().decode("ascii").strip())
+""")
+            # Reserve the port without listening so no other server can take it.
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as closed:
+                closed.bind(("127.0.0.1", 0))
+                gone = f"127.0.0.1:{closed.getsockname()[1]}"
+                done = self.peek("all", python, client, new, self.dir / "first", gone)
+            self.check("STOP", done, "HTTP/1.1 502", "did not connect", "I could not check 1 of 2")
+            self.assertRegex(done.stdout, rf"\n  GOOD  \S+ +{re.escape(new)} +X25519MLKEM768\n")
             self.check("STOP", self.peek("all", "true"), "did not make a connection that I can see")
             for setting in "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy":
                 self.check("STOP", self.peek("all", "true", **{setting: "http://127.0.0.1:9"}), f"have a proxy ({setting})")
