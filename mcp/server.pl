@@ -52,7 +52,7 @@ my @tools = (
   {
     name => "check_this_computer",
     title => "Check the tools on this computer",
-    description => "Tests which tools on this computer, such as git, curl and python3, offer post-quantum key exchange. "
+    description => "Checks TLS offers from local tools and the first key exchange method in the SSH settings. "
       . "It starts each tool for a moment, and it does not send anything to the internet. $here_only",
     inputSchema => {type => "object", additionalProperties => JSON::PP::false},
     annotations => \%local,

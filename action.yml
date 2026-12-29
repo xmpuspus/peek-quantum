@@ -1,5 +1,5 @@
 name: peek-quantum
-description: Check post-quantum key exchange for an app, image or server. Fail the job on BAD or STOP.
+description: Check post-quantum key exchange for an app, image or server. Fail on STOP or an unaccepted BAD result.
 branding:
   icon: lock
   color: blue

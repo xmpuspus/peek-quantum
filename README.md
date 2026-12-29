@@ -58,7 +58,7 @@ sh peek.sh compare before.tsv after.tsv
 | Result | Exit code | What to check |
 |---|---|---|
 | GOOD | 0 | The connection passed the selected check. In a comparison, IMPROVED marks a destination that now passes. |
-| BAD | 1 | Peek found a classical offer without a recognized post-quantum group, a classical selection or unencrypted traffic. Check the client or server named in the output. REGRESSION marks a new BAD result. |
+| BAD | 1 | The client or server failed the key exchange check, or the connection lacked encryption. Check the client or server named in the output. REGRESSION marks a new BAD result. |
 | STOP | 2 | Peek could not finish the check. Check the destination and look for incomplete reports before you retry. |
 
 ### Choose what to measure
@@ -194,17 +194,17 @@ The runtime version alone doesn't determine the result. For example, [the Go ver
 </details>
 
 <details>
-<summary>Codex used X25519MLKEM768 for its API and P-256 for GitHub</summary>
+<summary>The first replies to Codex selected X25519MLKEM768 for its API and P-256 for GitHub</summary>
 
 We ran five coding agents in clean containers on 24 December 2026. We used placeholder keys, so the results cover only the endpoints each command reached during that run.
 
-| Agent | API key exchange | Other destinations |
+| Agent | Group in the first API reply | Other destinations |
 |---|---|---|
-| Claude Code 2.1.357 | X25519MLKEM768 | 2 used X25519MLKEM768 |
-| Codex 0.180.0 | X25519MLKEM768 | 2 used X25519MLKEM768. Git used P-256 for `github.com` |
+| Claude Code 2.1.357 | X25519MLKEM768 | 2 selected X25519MLKEM768 |
+| Codex 0.180.0 | X25519MLKEM768 | 2 selected X25519MLKEM768. P-256 for `github.com` via Git |
 | Copilot CLI 1.0.129 | X25519 in a separate check of `api.githubcopilot.com` | X25519 for `api.github.com` |
-| Gemini CLI 0.74.1 | X25519MLKEM768 | 1 used X25519MLKEM768 |
-| OpenCode 1.19.6 | Not reached | 2 destinations returned STOP |
+| Gemini CLI 0.74.1 | X25519MLKEM768 | 1 selected X25519MLKEM768 |
+| OpenCode 1.19.6 | Not reached | 2 destinations with STOP results |
 
 Copilot CLI and OpenCode didn't reach their API endpoints during the runs. We tested the Copilot endpoint separately. An authenticated session may contact more services. See [the connection log](survey/agents.txt) or [the test script](survey/agents.sh).
 

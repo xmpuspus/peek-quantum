@@ -48,11 +48,17 @@ class Docs(unittest.TestCase):
         readme = (ROOT / "README.md").read_text()
         demo = (ROOT / "demo/python.md").read_text()
         tape = (ROOT / "demo/hero.tape").read_text()
+        for source in (readme, demo, tape):
+            self.assertIn("pip index versions requests -i https://PEEK/simple", source)
+        self.assertIn("/server must select a post-quantum group/", tape)
+        self.assertIn("server must select a post-quantum group", PEEK.read_text())
         for tag, code in (("bookworm", 1), ("trixie", 0)):
             image = f"python:3.12-slim-{tag}"
             for source in (readme, demo, tape):
                 self.assertIn(image, source)
             self.assertIn(f"{tag}:{code}", demo)
+            verdict = "BAD" if code else "GOOD"
+            self.assertRegex(demo, rf"`{re.escape(image)}` \| `sha256:[0-9a-f]{{64}}` \| {verdict} \|")
         self.assertIn("The Bookworm check returned exit code 1 in our test. The Trixie check returned 0.", readme)
 
     def test_the_example_line_for_a_tool(self):
@@ -92,16 +98,17 @@ class Docs(unittest.TestCase):
             else:
                 self.assertEqual(own, "Not reached", name)
             good = sum(words == {"GOOD"} for words in servers.values())
-            self.assertEqual(int((re.match(r"(\d+) used X25519MLKEM768\b", others) or [0, 0])[1]), good, name)
+            self.assertEqual(int((re.match(r"(\d+) selected X25519MLKEM768\b", others) or [0, 0])[1]), good, name)
             if servers and all(words == {"STOP"} for words in servers.values()):
-                self.assertEqual(others, f"{len(servers)} destinations returned STOP")
+                self.assertEqual(others, f"{len(servers)} destinations with STOP results")
+            self.assertEqual(set(re.findall(r"`([^`]+)`", others)), {host for host, results in servers.items() if "BAD" in results}, name)
             for server, words in servers.items():
                 self.assertEqual(f"`{server}`" in others, "BAD" in words, (name, server))
                 for group in groups.get(server, set()):
                     if "BAD" in words:
                         self.assertIn(f"{group} for `{server}`", others, name)
                     else:
-                        self.assertIn(f"used {group}", others, name)
+                        self.assertIn(f"selected {group}", others, name)
 
     def test_recorder_number(self):
         *rows, total = [line.split() for line in (ROOT / "tests/recorder.txt").read_text().splitlines()[3:]]

@@ -46,7 +46,7 @@
     },
     {
       "name": "check_this_computer",
-      "description": "Tests which tools on this computer offer post-quantum key exchange."
+      "description": "Checks TLS offers from local tools and the first key exchange method in the SSH settings."
     }
   ],
   "compatibility": {

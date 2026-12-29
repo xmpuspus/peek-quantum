@@ -654,6 +654,7 @@ class Program(Case):
                 self.assertIn("The server must select a post-quantum group.", done.stdout)
             elif word == "BAD":
                 self.assertIn("did not offer a post-quantum group Peek recognizes.", done.stdout)
+                self.assertIn(RISK, done.stdout)
 
     def test_peek_as_a_part_of_a_word(self):
         with serve(picks(NEW)) as host:
@@ -765,9 +766,7 @@ class Whole(Case):
     def test_each_connection_gets_a_line(self):
         with serve(picks(NEW, OLD)) as new, serve(picks(OLD)) as old:
             done = self.both(new, new, old)
-            self.check(
-                "BAD", done, "Your command made 3 connections:", "1 of 3 connections had a classical group or unencrypted traffic.", RISK
-            )
+            self.check("BAD", done, "Your command made 3 connections:", "1 of 3 connections lacked post-quantum key exchange.", RISK)
             self.assertRegex(done.stdout, rf"  GOOD  \S+ +{new} +X25519MLKEM768, 2 times\n")
             self.assertRegex(done.stdout, rf"  BAD   \S+ +{old} +X25519, server side\n")
             self.assertEqual(done.stdout.count("got b"), 3, "the command must get its answers")
@@ -1859,9 +1858,9 @@ class Tools(Case):
         fakes["ssh"] = "echo kexalgorithms curve25519-sha256,mlkem768x25519-sha256"
         path = self.path("perl", "nc", "xcode-select", **fakes)
         for shell in SHELLS[1:]:
-            self.assertIn("2 of 3 tools on this computer failed the local check.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
+            self.assertIn("2 of 4 tools on this computer failed the local check.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
         done = self.peek(path=path, wait=5)
-        self.check("BAD", done, "2 of 3 tools on this computer failed the local check.", "I could not check 1 more.", RISK)
+        self.check("BAD", done, "2 of 4 tools on this computer failed the local check.", "I could not check 1 more.", RISK)
         lines = {line.split()[1]: line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "/bin" in line}
         self.assertEqual(lines, {"ssh": "BAD", "git": "BAD", "curl": "GOOD", "node": "STOP"})
         self.assertIn("puts an old one first", done.stdout)
@@ -1963,7 +1962,9 @@ esac"""
             "GOOD  curl",
             "GOOD  ssh",
             "BAD   git",
-            "1 of 3 tools in has-tools failed the local check.",
+            "STOP  docker",
+            "1 of 4 tools in has-tools failed the local check.",
+            "I could not check 1 more.",
             "not your app",
             "sh peek.sh fix has-tools",
         )
