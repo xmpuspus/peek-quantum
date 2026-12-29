@@ -51,7 +51,7 @@ The test captures the ClientHello with your program’s actual TLS library and s
 
 The server receives the same ClientHello that the program sent.
 
-If Perl is available, Peek checks up to 16 addresses for the host. If any chooses a classical group, Peek reports BAD and includes the address. Peek skips addresses that don’t respond.
+If Perl is available, Peek checks up to 16 addresses for the host. If any chooses a classical group, Peek reports BAD and includes the address. Peek skips addresses it cannot connect to. An open connection without a TLS reply can give STOP.
 
 After BAD, Peek sends a new ClientHello that offers only post-quantum groups. The response helps show which side needs to change.
 

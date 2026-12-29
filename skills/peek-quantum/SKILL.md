@@ -23,7 +23,7 @@ Run the check from the project directory. Replace `peek.sh` in the examples with
 
 | Task | Command |
 |---|---|
-| Check which groups a TLS server accepts | `sh peek.sh example.com db.example.com:8443` |
+| Check whether a TLS server accepts a group Peek offers | `sh peek.sh example.com db.example.com:8443` |
 | Check PostgreSQL, MySQL, SMTP or IMAP | `sh peek.sh server postgres://db.example.com` |
 | Test replacement base images | `sh peek.sh fix Dockerfile` |
 | Check which service the app contacts first | `sh peek.sh expect api.example.com run python app.py` |

@@ -14,7 +14,7 @@ Include the command, output, operating system and client and server versions. Re
 | `app` | The application reported a post-quantum group. Peek trusts the supplied value. |
 | `all` | The first server reply for each observed connection selected a post-quantum group. Peek cannot confirm that the handshake finished. |
 | `run` or `image` with `PEEK`, `image` without a command, or no arguments | TLS clients offered a post-quantum group. For local SSH, Peek checked the first method in the client settings. |
-| `server` | The server accepted a post-quantum group with a typical client message size. Peek tries up to 16 resolved addresses. Only replies count toward GOOD. |
+| `server` | The server accepted one of the post-quantum groups Peek offered in a full-size message. Peek tries up to 16 resolved addresses. A connection that opens without a TLS reply can prevent GOOD. |
 | Database or mail server | The server accepted a post-quantum group. Your application may use a different group or connect without encryption. |
 | `ssh` | The first method in your SSH preferences that the server accepts supports post-quantum key exchange. |
 | `repo` | Peek didn’t find classical protection on supported files in the local branches, tags and history it checked. |

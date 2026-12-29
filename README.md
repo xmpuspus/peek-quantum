@@ -196,9 +196,9 @@ The runtime version alone doesn't determine the result. For example, [the Go ver
 <details>
 <summary>The first replies to Codex selected X25519MLKEM768 for its API and P-256 for GitHub</summary>
 
-We ran five coding agents in clean containers on 24 December 2026. We used placeholder keys, so the results cover only the endpoints each command reached during that run.
+We ran five coding agents in clean containers on 24 December 2026. We used placeholder keys. The table shows the group in the first TLS reply for each destination, except where we note a separate check.
 
-| Agent | Group in the first API reply | Other destinations |
+| Agent | API result | Other destinations |
 |---|---|---|
 | Claude Code 2.1.357 | X25519MLKEM768 | 2 selected X25519MLKEM768 |
 | Codex 0.180.0 | X25519MLKEM768 | 2 selected X25519MLKEM768. P-256 for `github.com` via Git |

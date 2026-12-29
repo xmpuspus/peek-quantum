@@ -4,7 +4,7 @@
   "display_name": "peek-quantum",
   "version": "0.5.2",
   "description": "Check which TLS servers, SSH connections and local tools support post-quantum key exchange.",
-  "long_description": "Peek checks which groups your client offers and which groups a server accepts. It runs locally without an account, a private key or a remote reporting service. Server and SSH checks contact the hosts you specify.",
+  "long_description": "Peek checks local TLS offers, SSH settings and server replies to the groups it tests. It runs locally without an account, a private key or a remote reporting service. Server and SSH checks contact the hosts you specify.",
   "author": {
     "name": "Xavier Puspus",
     "url": "https://github.com/xmpuspus"
@@ -38,7 +38,7 @@
   "tools": [
     {
       "name": "check_servers",
-      "description": "Tests if web, database and mail servers accept post-quantum key exchange over TLS."
+      "description": "Checks whether a server accepts one of the post-quantum groups Peek offers over TLS."
     },
     {
       "name": "check_ssh",
