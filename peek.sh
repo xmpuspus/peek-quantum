@@ -868,10 +868,12 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port" "$offered"); split; fi
   # A server can pick only what the program offers.
   case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
+  replay="I replayed the first message from $label. $host chose to use"
   case $(lock_age "$answer") in
-    new) first_peer GOOD "$(lock_name "$answer")"; good "$label and $host use the new lock, $(lock_name "$answer")." "This was its first connection.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
-    draft) cannot "$label and $host use $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
-    old) selected=$(lock_name "$answer"); what="$label and $host use an old lock$over, $selected.";;
+    new) selected=$(lock_name "$answer"); first_peer GOOD "$selected"
+      good "$replay the new lock, $selected." "I stopped before the connection completed.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
+    draft) cannot "$replay $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
+    old) selected=$(lock_name "$answer"); what="$replay an old lock$over, $selected.";;
     *)
       case $answer in
         unreachable) problem="I cannot connect to $host";;
@@ -1262,7 +1264,7 @@ check_all() { # COMMAND...
     bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
   fi
   [ -z "$gap" ] || cannot "$gap"
-  good "every connection that I saw uses the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
+  good "every connection that I saw during the run used the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
 }
 
 # ---- A fix that we tried ----

@@ -442,7 +442,7 @@ class Server(Case):
                 port = host.split(":")[1]
                 for address in f"[::1]:{port}", f"https://[::1]:{port}/x":
                     self.check("GOOD", self.peek("server", address), "[::1]:", " accepts the new lock")
-                self.check("GOOD", self.peek("run", *self.client(), f"[::1]:{port}", self.dir / "first"), "::1 use the new lock")
+                self.check("GOOD", self.peek("run", *self.client(), f"[::1]:{port}", self.dir / "first"), "::1 chose to use the new lock")
         except OSError:
             self.skipTest("this computer has no ::1")
         self.assertNotIn(b"::1", b"".join(seen), "a plain address is not a server name")
@@ -496,7 +496,9 @@ class Server(Case):
 class Program(Case):
     def test_both_new(self):
         with serve(picks(NEW, OLD)) as host:
-            self.check("GOOD", self.peek("run", *self.client(), host, self.dir / "first"), "127.0.0.1 use the new lock, X25519MLKEM768.")
+            self.check(
+                "GOOD", self.peek("run", *self.client(), host, self.dir / "first"), "127.0.0.1 chose to use the new lock, X25519MLKEM768."
+            )
 
     def test_who_has_the_old_lock(self):
         for program, server, texts in (
@@ -1887,7 +1889,7 @@ esac"""
             words = ("image", "has-tools", *self.client(), host, self.dir / "first")
             own = "http://127.0.0.1:9"
             done = self.peek(*words, path=path, wait=5, JAVA_TOOL_OPTIONS="-Dpassword=secret", HTTPS_PROXY=own)
-            self.check("GOOD", done, "has-tools and 127.0.0.1 use the new lock")
+            self.check("GOOD", done, "first message from has-tools", "127.0.0.1 chose to use the new lock")
             # With a remote Docker, the docker command itself uses a proxy. We must not catch that one.
             self.assertEqual((self.dir / "docker-proxy").read_text().split()[-1], own)
             self.assertRegex((self.dir / "container-proxy").read_text().split()[-1], r"^http://127\.0\.0\.1:\d{4,5}$")

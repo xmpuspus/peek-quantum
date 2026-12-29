@@ -18,7 +18,8 @@ class Reports(Case):
         with serve(picks(NEW)) as host:
             run = ["run", *self.client(), host, self.dir / "first"]
             self.check("STOP", self.peek("expect", "metrics.example", *run), "metrics.example:443", host)
-            self.check("GOOD", self.peek("expect", host, *run, PEEK_REPORT="new.tsv"), "X25519MLKEM768")
+            done = self.peek("expect", host, *run, PEEK_REPORT="new.tsv", plain_web="yes")
+            self.check("GOOD", done, "I replayed the first message", "X25519MLKEM768", "before the connection completed")
             data = (self.dir / "new.tsv").read_text()
             self.assertIn("X25519MLKEM768", data)
             self.assertNotIn("client.py", data)
@@ -30,6 +31,19 @@ class Reports(Case):
             self.check("STOP", self.peek("expect", host, "run", "true", PEEK_REPORT="missing"))
             self.check("STOP", self.peek("compare", "new.tsv", "missing"))
 
+    def test_no_connections(self):
+        done = self.peek("expect", "api.example", "all", "sh", "-c", "exit 7", PEEK_REPORT="empty")
+        self.check("STOP", done, "expected api.example:443", "Command exit code 7")
+        self.assertEqual((self.dir / "empty").read_text().splitlines()[-1], "end\t7\tpartial\t0")
+        self.check("STOP", self.peek("compare", "empty", "empty"))
+
+    def test_plain_request(self):
+        send = 'printf "GET http://metrics.example/ HTTP/1.0\\r\\n\\r\\n" | nc 127.0.0.1 "${http_proxy##*:}"'
+        run = ["run", "sh", "-c", send]
+        self.check("STOP", self.peek("expect", "api.example", *run), "metrics.example:80")
+        self.check("BAD", self.peek("expect", "metrics.example:80", *run, PEEK_REPORT="plain"), "plain HTTP")
+        self.assertIn("metrics.example:80\tBAD\tHTTP", (self.dir / "plain").read_text())
+
     def test_replayed_comparison(self):
         groups = [OLD]
 
@@ -38,7 +52,7 @@ class Reports(Case):
 
         with serve(respond) as host:
             run = ["expect", host, "run", *self.client(), host, self.dir / "first"]
-            self.check("BAD", self.peek(*run, PEEK_REPORT="old"))
+            self.check("BAD", self.peek(*run, PEEK_REPORT="old"), "I replayed the first message")
             self.assertIn("server side", (self.dir / "old").read_text())
             groups[0] = NEW
             self.check("GOOD", self.peek(*run, PEEK_REPORT="new"))
@@ -75,7 +89,7 @@ class Reports(Case):
             def follow(name, steps, expect=host):
                 return self.peek("expect", expect, "all", "sh", "-c", steps, PEEK_REPORT=name, wait=10)
 
-            self.check("GOOD", follow("one", first))
+            self.check("GOOD", follow("one", first), "I saw during the run")
             self.check("GOOD", follow("two", f"echo secret-text; {first}; {first}"))
             self.assertNotIn("secret-text", (self.dir / "two").read_text())
             self.check("GOOD", self.peek("compare", "one", "two"), "UNCHANGED")
