@@ -17,7 +17,7 @@ After a refusal, a separate check can show what the server accepts. Peek marks t
 
 With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
 
-An offline client check with `PEEK` in place of a host reports only the groups the app offers. A server check reports what the server accepts from Peek. Use an application report for the group the app negotiated.
+With `PEEK` as the host, Peek reports whether the app offers a post-quantum group it recognizes. A server check reports what the server accepts from Peek. Use an application report for the group the app negotiated.
 
 ## Compare two images with the same command and destination
 

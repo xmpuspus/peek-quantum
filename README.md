@@ -61,7 +61,7 @@ sh peek.sh compare before.tsv after.tsv
 
 | What you need to know | How to check it |
 |---|---|
-| Which groups the client offers | Use `PEEK` as the hostname, as in the pip test. |
+| Whether the client offers a post-quantum group Peek recognizes | Use `PEEK` as the hostname, as in the pip test. |
 | Which group a server selects in a replay | `run` replays the first TLS message to the server and stops before the handshake finishes. |
 | Which connections a test suite makes | `all` lets the command finish and reports the connections it observed. |
 | Which group a completed request used | Pass the group from a trusted application test to `app`. The [Go example](example/go/report.go) reads it from an HTTPS response. |
@@ -74,7 +74,7 @@ sh peek.sh all npm test
 
 Use test data and omit passwords. The command can make real requests. Peek can miss brief connections, background services, HTTP/3 and traffic that bypasses the proxy. Reports can contain private hostnames. See [report examples and the Go test](docs/reports.md).
 
-### Fail a pull request check if a connection regresses
+### Fail a pull request check on BAD or STOP
 
 Add this step after your image build. Set the image, command and destination to match your test.
 
@@ -235,7 +235,7 @@ Across [20 commands](tests/recorder.txt), Peek and a packet recorder both saw 20
 
 ## Run Peek locally or through MCP
 
-Peek uses `sh`, standard Unix tools and either Perl or `nc`. Install Perl for `all`, database and mail checks. The `repo` command needs Perl and Git. `image` and `fix` need Docker or Podman. `image` and `fix` need Docker or Podman. On Windows, use a Linux shell.
+Peek uses `sh`, standard Unix tools and either Perl or `nc`. Install Perl for `all`, database and mail checks. The `repo` command needs Perl and Git. `image` and `fix` need Docker or Podman. On Windows, use a Linux shell.
 
 | You use | Do this once |
 |---|---|

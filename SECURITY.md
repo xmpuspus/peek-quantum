@@ -64,7 +64,7 @@ When a command uses the proxy, `run` stops the command after its first message. 
 
 - `fix` downloads and starts newer images from the same source. It leaves the Dockerfile intact.
 - `image` skips the image's entry point. It doesn't mount your directories or pass your environment into the container.
-- On Linux the container shares the host network. Use only trusted images.
+- Peek uses a bridge on macOS and Docker Desktop. Other Linux containers share the host network. Use only trusted images.
 - `PEEK_REPORT` can contain private program names, hosts, ports and image IDs. Reports lack signatures. Compare only trusted reports.
 - Peek doesn't upload reports or check for updates.
 - The local MCP server runs server, SSH and local tool checks. It cannot start `run`, `all`, `image`, `fix` or `repo`.
