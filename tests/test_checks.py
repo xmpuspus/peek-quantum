@@ -1144,11 +1144,16 @@ else:
             line.recv(1)
 
         client = self.client()
-        keep = 'open("all", "wb").write(b"".join(iter(lambda: s.recv(9999), b"")))'
+        # Measure the recording in the client. Extra short-lived commands can trigger a Linux process warning.
+        keep = """
+from pathlib import Path
+Path("all").write_bytes(b"".join(iter(lambda: s.recv(9999), b"")))
+answer, = Path(os.environ["TMPDIR"]).rglob("*.answer")
+print(answer.stat().st_size, answer)
+"""
         self.write("client.py", (self.dir / "client.py").read_text().replace('print("got", s.recv(10))', keep))
         with serve(answer) as host:
-            look = f'{" ".join(map(str, client))} {host} {self.dir}/first; find "$TMPDIR" -name "*.answer" -exec wc -c "{{}}" ";"'
-            done = self.peek("all", "sh", "-c", look)
+            done = self.peek("all", *client, host, self.dir / "first")
         self.check("GOOD", done)
         self.assertEqual((self.dir / "all").read_bytes(), reply(NEW) + data)
         self.assertRegex(done.stdout, r"(?m)^ *70000 .*\.answer$")  # SECURITY.md gives this limit
