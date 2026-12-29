@@ -27,7 +27,7 @@ Include the command, its output and your system. If available, include what `ope
 
 ## Make a release
 
-1. Change the version in `peek.sh`, `CHANGELOG.md`, `mcp/`, `skills/` and each `peek-quantum@v` in the documents. A test finds the ones that you forget.
+1. Update the version in `peek.sh`, `upgrade.sh`, `CHANGELOG.md`, `mcp/` and `skills/`. Update the release URLs, upgrade examples and `peek-quantum@v` references in the guides.
 2. From a clean checkout of the merge commit, run `sh release.sh /path/to/new-folder`.
 3. Check the two files in that private folder. Sign the versioned list with the release key.
 4. Make a draft for that commit. Include `peek.sh`, `peek-quantum.mcpb`, the list and its `.minisig2` signature.

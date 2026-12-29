@@ -65,7 +65,7 @@ sh peek.sh compare before.tsv after.tsv
 
 | What you need to know | How to check it |
 |---|---|
-| Whether the client offers a post-quantum group Peek recognizes | Use `PEEK` as the hostname, as in the pip test. |
+| Whether the client offers a supported post-quantum group | Use `PEEK` as the hostname, as in the pip test. |
 | Which group a server selects in a replay | `run` replays the first TLS message to the server and stops before the handshake finishes. |
 | Which connections a test suite makes | `all` lets the command finish. It reports the first server response for each observed TLS connection. |
 | Which group a completed request used | Pass the group from a trusted application test to `app`. The [Go example](example/go/report.go) reads it from an HTTPS response. |

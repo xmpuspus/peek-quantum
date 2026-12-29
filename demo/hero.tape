@@ -1,6 +1,7 @@
 Output tmp/hero.mp4
 Source demo/look.tape
-Set Height 736
+Set Width 1460
+Set Height 688
 Set FontSize 27
 Set TypingSpeed 29ms
 Hide

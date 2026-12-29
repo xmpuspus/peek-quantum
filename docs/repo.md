@@ -103,7 +103,7 @@ An `.age` file omits the recipient's public key. SOPS includes that key for age 
 - **Other copies.** Removing an old version from git can leave copies elsewhere. Change the password at the service.
 - **Password changes.** Peek checks for a changed value. The password change itself happens at the service.
 - **Unreferenced commits.** Commits can stay in git after you remove a branch. Peek skips them and reads only the newest stash.
-- **Files outside the scan.** Peek skips archives, Git LFS contents and files outside commits. An ordinary LFS name like `app.yaml` can give GOOD with a note. Peek checks embedded ciphertext only in known formats such as Kubernetes Secrets.
+- **Files outside the scan.** Peek skips Git LFS contents and files outside commits. It can detect an age header inside a tar file without unpacking the archive. An ordinary LFS name like `app.yaml` can give GOOD with a note. Peek checks embedded ciphertext only in known formats such as Kubernetes Secrets.
 - **Large files.** Peek checks files over 2 MB for signs of encryption. It reports STOP if it finds a marker but cannot classify the file. An old method in its header gives BAD. Peek checks binary `.age` files of any size.
 - **Submodules.** Peek reports STOP for a repo with a submodule. Check the submodule separately.
 - **Other secrets.** It does not find a password that is not locked, and it does not know each tool. It cannot see who has your keys.

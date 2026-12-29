@@ -926,7 +926,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   [ "$ours" != unknown ] || cannot "$label offers only locks that I do not know."
   if [ "$mode" = direct ]; then
     [ "$ours" != new ] || good "$label offers post-quantum key exchange." "The server must select a post-quantum group."
-    bad "$label did not offer a post-quantum group Peek recognizes." "$quantum_risk" "Fixes: $fixes"
+    bad "$label did not offer a supported post-quantum group." "$quantum_risk" "Fixes: $fixes"
   fi
   if [ "$own_proxy" ]; then answer=proxy
   else answer=$(head -c "$(locks_in size "$d/hello")" "$d/hello" | ask "$host" "$port" "$offered"); split; fi
@@ -950,11 +950,11 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
         answer_to "$host" "$port" new
         if [ "$(lock_age "$answer")" = new ]; then
           first_peer BAD refused "program side at least" partial
-          bad "$label offers only old locks." "$host refused the replay and accepted the new lock in a separate check." "$quantum_risk" "Fixes: $fixes"
+          bad "$label did not offer a supported post-quantum group." "$host refused the replay and accepted the new lock in a separate check." "$quantum_risk" "Fixes: $fixes"
         fi
       fi
       first_peer BAD unconfirmed "program side at least" partial
-      bad "$label offers only old locks." "$problem, so I did not check that side." "$quantum_risk" "Fixes: $fixes";;
+      bad "$label did not offer a supported post-quantum group." "$problem, so I did not check that side." "$quantum_risk" "Fixes: $fixes";;
   esac
   # Which side has to change?
   answer_to "$host" "$port" new

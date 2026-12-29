@@ -14,7 +14,7 @@ Include the command, output, operating system and client and server versions. Re
 | `app` | The application reported a post-quantum group. Peek trusts the supplied value. |
 | `all` | The first server reply for each observed connection selected a post-quantum group. Peek cannot confirm that the handshake finished. |
 | `run` or `image` with `PEEK`, `image` without a command, or no arguments | TLS clients offered a post-quantum group. For local SSH, Peek checked the first method in the client settings. |
-| `server` | The server accepted a post-quantum group with a typical client message size. Peek checks up to 16 addresses that respond. |
+| `server` | The server accepted a post-quantum group with a typical client message size. Peek tries up to 16 resolved addresses. Only replies count toward GOOD. |
 | Database or mail server | The server accepted a post-quantum group. Your application may use a different group or connect without encryption. |
 | `ssh` | The first method in your SSH preferences that the server accepts supports post-quantum key exchange. |
 | `repo` | Peek didn’t find classical protection on supported files in the local branches, tags and history it checked. |
@@ -36,7 +36,7 @@ Peek checks changes on other branches too. An unchanged branch can still contain
 
 Peek stops a replay before the client authenticates the server. A server could announce a group without using it. Someone on the network path could change the reply. A full TLS handshake checks for such changes. Peek doesn't assess the certificate, subsequent encryption or other settings.
 
-`repo` checks [six file formats](docs/repo.md#it-knows-six-kinds-of-locked-files). It skips archives and Git LFS content. It cannot inspect missing commits or branches. Of the commits outside branches and tags, it reads only the newest stash.
+`repo` checks [six file formats](docs/repo.md#it-knows-six-kinds-of-locked-files). It skips Git LFS content. It can detect some embedded headers without unpacking archives. It cannot inspect missing commits or branches. Of the commits outside branches and tags, it reads only the newest stash.
 
 A changed encrypted value doesn't prove that the password changed. If someone renamed or deleted a file, Peek may lose track of its contents. A new SOPS file can reuse an old data key if someone copied it from Git history. Cloud key references omit the algorithm, so Peek returns STOP.
 

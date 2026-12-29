@@ -76,8 +76,8 @@ At the same time, the script looks at the open connections of your command and o
 
 `sh peek.sh server` sends up to three ClientHello messages to distinguish a refusal from a classical group choice.
 
-1. The first message offers only a post-quantum group and is about 1,500 bytes. If the server chooses the group, Peek reports GOOD.
-2. If the first check fails, Peek sends a shorter message with the same group.
+1. The first message lists six post-quantum groups and includes one key share. It measures about 1,500 bytes. A post-quantum reply gives GOOD.
+2. If the server refuses that message, Peek tries a shorter one. An unreachable server gives STOP.
 3. If the short message works, Peek retries the long one. A successful retry gives GOOD. If only the short message works, Peek reports STOP.
 
 If the short check fails, Peek offers both classical and post-quantum groups. If the server chooses a classical group, Peek reports BAD.

@@ -531,8 +531,22 @@ class Program(Case):
             ((OLD,), (NEW, OLD), ["use an old lock, X25519.", "127.0.0.1 accepts the new one.", "does not offer it."]),
             ((NEW, OLD), (OLD,), ["use an old lock, X25519.", "offers the new one. 127.0.0.1 does not accept it."]),
             ((OLD, 0x17), (0x17,), ["use an old lock, P-256.", "does not offer the new one, and 127.0.0.1 does not accept it."]),
-            ((OLD,), (NEW,), ["offers only old locks.", "127.0.0.1 refused the replay and accepted the new lock in a separate check."]),
-            ((OLD,), (0x18,), ["offers only old locks.", "127.0.0.1 refuses the connection, so I did not check that side."]),
+            *(
+                (
+                    offer,
+                    (NEW,),
+                    [
+                        "did not offer a supported post-quantum group.",
+                        "127.0.0.1 refused the replay and accepted the new lock in a separate check.",
+                    ],
+                )
+                for offer in ((OLD,), (OLD, 0x6399))
+            ),
+            (
+                (OLD,),
+                (0x18,),
+                ["did not offer a supported post-quantum group.", "127.0.0.1 refuses the connection, so I did not check that side."],
+            ),
         ):
             with self.subTest(program), serve(picks(*server)) as host:
                 self.check("BAD", self.peek("run", *self.client(hello(program)), host, self.dir / "first"), RISK, *texts)
@@ -554,7 +568,7 @@ class Program(Case):
     def test_a_pick_that_the_program_did_not_offer(self):
         with serve(always(reply(NEW))) as host:
             done = self.peek("run", *self.client(hello((OLD,))), host, self.dir / "first")
-            self.check("BAD", done, "offers only old locks.", "did not answer like a TLS server")
+            self.check("BAD", done, "did not offer a supported post-quantum group.", "did not answer like a TLS server")
 
     def test_only_unknown_locks(self):
         for groups in (0x6399,), (0x0A0A, 0x6399):
@@ -632,7 +646,7 @@ class Program(Case):
             for name in "HTTPS_PROXY", "https_proxy", "ALL_PROXY":
                 self.check("STOP", self.peek("run", *self.client(), host, first, **{name: own}), "have a proxy (HTTPS_PROXY)")
             done = self.peek("run", *self.client(hello((OLD,))), host, first, HTTPS_PROXY=own)
-            self.check("BAD", done, "offers only old locks.", "I cannot follow it, so I did not check that side.")
+            self.check("BAD", done, "did not offer a supported post-quantum group.", "I cannot follow it, so I did not check that side.")
             seen = self.peek(
                 "run", "sh", "-c", 'echo "[$HTTPS_PROXY$https_proxy$ALL_PROXY$all_proxy]" >seen; : PEEK', HTTPS_PROXY=own, all_proxy=own
             )
@@ -643,17 +657,17 @@ class Program(Case):
             done = self.peek("run", *self.client(), host, self.dir / "first", wait=1)
             self.check("STOP", done, "offers the new lock, but 127.0.0.1 did not answer like a TLS server.")
             done = self.peek("run", *self.client(hello((OLD,))), host, self.dir / "first", wait=1)
-            self.check("BAD", done, "offers only old locks.", "so I did not check that side.")
+            self.check("BAD", done, "did not offer a supported post-quantum group.", "so I did not check that side.")
 
     def test_peek_in_place_of_the_address(self):
-        for groups, word in (((NEW, OLD), "GOOD"), ((OLD,), "BAD"), ((), "STOP")):
+        for groups, word in (((NEW, OLD), "GOOD"), ((OLD,), "BAD"), ((OLD, 0x6399), "BAD"), ((), "STOP")):
             done = self.peek("run", *self.client(hello(groups)), "PEEK", self.dir / "first", HTTPS_PROXY="http://127.0.0.1:9")
             self.check(word, done)
             if word == "GOOD":
                 self.assertIn("offers post-quantum key exchange.", done.stdout)
                 self.assertIn("The server must select a post-quantum group.", done.stdout)
             elif word == "BAD":
-                self.assertIn("did not offer a post-quantum group Peek recognizes.", done.stdout)
+                self.assertIn("did not offer a supported post-quantum group.", done.stdout)
                 self.assertIn(RISK, done.stdout)
 
     def test_peek_as_a_part_of_a_word(self):
