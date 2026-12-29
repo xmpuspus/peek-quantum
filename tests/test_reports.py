@@ -1,5 +1,8 @@
 """Test destinations and reports on local connections."""
 
+import socket
+import unittest
+
 from tests.helpers import NEW, OLD, Case, hello, picks, serve
 
 
@@ -25,8 +28,24 @@ class Reports(Case):
         self.check("GOOD", self.peek("expect", "[::1]", "app", "[0:0:0:0:0:0:0:1]", "11ec", PEEK_REPORT="v6"))
         self.check("GOOD", self.peek("expect", "[::1]", "app", "[::1]", "11ec", PEEK_REPORT="again"))
         self.check("GOOD", self.peek("compare", "v6", "again"), "UNCHANGED")
+        text = (self.dir / "v6").read_text()
+        self.write("legacy", text.replace("0:0:0:0:0:0:0:1:443", "::1:443"))
+        self.assertNotEqual(text, (self.dir / "legacy").read_text())
+        self.check("GOOD", self.peek("compare", "legacy", "again"), "UNCHANGED")
+        self.check("STOP", self.peek("expect", "[::1]", "app", "localhost", "11ec"))
         self.check("GOOD", self.peek("expect", "[::FFFF:7f00:1]", "app", "[::ffff:127.0.0.1]", "11ec"))
         self.check("STOP", self.peek("expect", "[::1]", "app", "[::2]", "11ec"))
+
+    @unittest.skipUnless(socket.has_ipv6, "needs IPv6")
+    def test_whole_ipv6(self):
+        try:
+            with serve(picks(NEW), family=socket.AF_INET6) as host:
+                port = host.split(":")[1]
+                run = ["expect", f"[0:0:0:0:0:0:0:1]:{port}", "all", *self.client(), f"[::1]:{port}", self.dir / "first"]
+                self.check("GOOD", self.peek(*run, PEEK_REPORT="six", wait=10))
+        except OSError:
+            self.skipTest("this computer has no ::1")
+        self.assertIn(f"\t0:0:0:0:0:0:0:1:{port}\tGOOD", (self.dir / "six").read_text())
 
     def test_unconfirmed(self):
         def quiet(line):
@@ -40,6 +59,25 @@ class Reports(Case):
             run = ["run", *self.client(b"GET / HTTP/1.0\\r\\n\\r\\n"), host, self.dir / "first"]
             self.check("BAD", self.peek(*run, PEEK_REPORT="http"))
             self.assertIn(f"{host}\tBAD\tHTTP", (self.dir / "http").read_text())
+
+        with serve(picks()) as host:
+            run = ["run", *self.client(hello((OLD,))), host, self.dir / "first"]
+            self.check("BAD", self.peek(*run, PEEK_REPORT="twice"))
+            self.assertIn("end\t-\tpartial\t1", (self.dir / "twice").read_text())
+            self.check("STOP", self.peek("compare", "twice", "twice"))
+
+    def test_plain_tunnel(self):
+        def web(line):
+            line.recv(4096)
+            line.sendall(b"HTTP/1.0 200 OK\\r\\n\\r\\n")
+
+        with serve(web) as host:
+            for mode in ("run", "all"):
+                request = b"OPTIONS /private-path HTTP/1.0\\r\\n\\r\\n"
+                self.check("BAD", self.peek(mode, *self.client(request), host, self.dir / "first", PEEK_REPORT=mode), "plain HTTP")
+                text = (self.dir / mode).read_text()
+                self.assertIn(f"{host}\tBAD\t", text)
+                self.assertNotIn("private-path", text)
 
     def test_expected_service(self):
         with serve(picks(NEW)) as host:
@@ -99,7 +137,8 @@ class Reports(Case):
 
         digest = "sha256:" + "f" * 64
         docker = test_checks.Tools.DOCKER.replace("DIR", str(self.dir)).replace(
-            "case $* in *own-proxy)", f'case $* in *Architecture*Variant*) echo "{digest} linux/amd64";; *own-proxy)'
+            "case $* in *own-proxy)",
+            f'case $* in *Architecture*"{{{{with .Variant}}}}/{{{{.}}}}{{{{end}}}}"*) echo "{digest} linux/arm/v7";; *own-proxy)',
         )
         path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux")
         with serve(picks(NEW)) as host:
@@ -110,12 +149,10 @@ class Reports(Case):
             self.check("GOOD", self.peek("compare", "image", "podman"), "UNCHANGED", digest)
         self.check("GOOD", self.peek("compare", "image", "image"), digest)
         text = (self.dir / "image").read_text()
-        self.write("arm", text.replace("linux/amd64", "linux/arm64"))
-        self.check("STOP", self.peek("compare", "image", "arm"))
-        for variant in ("v6", "v7"):
-            self.write(variant, text.replace("linux/amd64", f"linux/arm/{variant}"))
-        self.check("GOOD", self.peek("compare", "v6", "v6"))
-        self.check("STOP", self.peek("compare", "v6", "v7"))
+        self.assertIn(f"\tlinux/arm/v7\t{digest}", text.splitlines()[0])
+        for platform in ("linux/amd64", "linux/arm", "linux/arm/v6"):
+            self.write("other", text.replace("linux/arm/v7", platform))
+            self.check("STOP", self.peek("compare", "image", "other"))
 
     def test_whole(self):
         with serve(picks(NEW)) as host, serve(picks(OLD)) as other:

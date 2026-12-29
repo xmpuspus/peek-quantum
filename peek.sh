@@ -423,35 +423,42 @@ catch() { # COMMAND...
 
 # ---- The five checks ----
 
-# Split https://example.com:8443/page into a host and a port.
-# Use the same eight words for an IPv6 literal in a command, an app and a report.
-ipv6() {
-  printf '%s\n' "$1" | awk '
-    {
-      s=tolower($0)
-      if (s !~ /:/ || s ~ /[^0-9a-f:.]|:::/) exit 1
+# Expand valid IPv6 literals in current checks and in saved peek-v1 reports.
+ip_words='
+    function ipv6(s,    tail,b,i,k,left,right,n,m,a,out) {
+      s=tolower(s)
+      if (s !~ /:/ || s ~ /[^0-9a-f:.]|:::/) return ""
       if (s ~ /\./) {
         tail=s; sub(/^.*:/,"",tail)
-        if (split(tail,b,/[.]/)!=4) exit 1
-        for (i=1;i<=4;i++) if (b[i]!~/^[0-9]+$/ || b[i]~/^0./ || b[i]+0>255) exit 1
+        if (split(tail,b,/[.]/)!=4) return ""
+        for (i=1;i<=4;i++) if (b[i]!~/^[0-9]+$/ || b[i]~/^0./ || b[i]+0>255) return ""
         s=substr(s,1,length(s)-length(tail)) sprintf("%x:%x",256*b[1]+b[2],256*b[3]+b[4])
       }
       k=index(s,"::")
       if (k) {
         left=substr(s,1,k-1); right=substr(s,k+2)
-        if (index(right,"::")) exit 1
+        if (index(right,"::")) return ""
         n=(left=="" ? 0 : split(left,a,":")); m=(right=="" ? 0 : split(right,b,":"))
-        if (n+m>=8) exit 1
+        if (n+m>=8) return ""
         for (i=n+1;i<=8-m;i++) a[i]="0"
         for (i=1;i<=m;i++) a[8-m+i]=b[i]
-      } else if (split(s,a,":")!=8) exit 1
+      } else if (split(s,a,":")!=8) return ""
       for (i=1;i<=8;i++) {
-        if (length(a[i])>4 || a[i]!~/^[0-9a-f]+$/) exit 1
+        if (length(a[i])>4 || a[i]!~/^[0-9a-f]+$/) return ""
         sub(/^0+/,"",a[i]); out=out (i==1 ? "" : ":") (a[i]=="" ? "0" : a[i])
       }
-      print out
+      return out
+    }
+    function endpoint(value,    host,key) {
+      host=value; sub(/:[0-9]+$/, "", host)
+      if (host !~ /:/) return value
+      key=ipv6(host)
+      return key=="" ? "" : key substr(value,length(host)+1)
     }'
+ipv6() {
+  printf '%s\n' "$1" | awk "$ip_words"'{ key=ipv6($0); if (key=="") exit 1; print key }'
 }
+# Split https://example.com:8443/page into a host and a port.
 address() { # ADDRESS DEFAULT_PORT
   literal=''
   host=${1#*://}; host=${host%%[/?#]*}; host=${host##*@} port=$2
@@ -785,13 +792,14 @@ compare_reports() {
   [ -f "$1" ] && [ -f "$2" ] || cannot "give me two report files."
   case $1 in /*) before=$1;; *) before=./$1;; esac
   case $2 in /*) after=$2;; *) after=./$2;; esac
-  awk -F '\t' '
+  awk -F '\t' "$ip_words"'
     function fail() { broken=1; exit 2 }
     FNR==1 {
       f++
       if (NF!=5 || $1!="peek-v1" || $2!~/^(run|all|image|app)$/) fail()
       if ($2=="image" && ($4!~/^[a-z0-9]+\/[a-z0-9_]+(\/[a-z0-9_.-]+)?$/ || $5!~/^sha256:[0-9a-f]+$/ || length($5)!=71)) fail()
       if ($2!="image" && ($4!="-" || $5!="-")) fail()
+      $3=endpoint($3); if ($3=="") fail()
       scope=$2 FS $3 FS $4
       if (f==2 && scope!=first) fail()
       first=scope; expect=$3; image[f]=$5; mode=$2; next
@@ -804,6 +812,7 @@ compare_reports() {
     {
       if (NF!=7 || $1!="peer" || $2!~/^[A-Za-z0-9_.+-]+$/ || $3!~/^[A-Za-z0-9_.:-]+:[0-9]+$/ ||
           $4!~/^(GOOD|BAD)$/ || $5=="" || $6!~/^[1-9][0-9]*$/) fail()
+      $3=endpoint($3); if ($3=="") fail()
       count[f]+=$6
       if ($3==expect || expect=="-") met[f]=1
       k=$2 " " $3; keys[k]=1; seen[f,k]=1
@@ -886,8 +895,10 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   fi
   case $offered in
     unfinished) nothing "$label";;
-    other) case $(hex -N4 "$d/hello") in
-        47455420|504f5354|48454144|50555420) [ "$mode" != proxy ] || first_peer BAD HTTP; bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";; esac
+    other) if head -c 9 "$d/hello" | grep -Eq '^(GET|POST|HEAD|PUT|OPTIONS|PATCH|DELETE|TRACE|CONNECT) '; then
+        [ "$mode" != proxy ] || first_peer BAD HTTP
+        bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today."
+      fi
       cannot "$label sent something that is not TLS.";;
   esac
   ours=$(list_age "$offered")
@@ -916,10 +927,12 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
       [ "$ours" != new ] || cannot "$label offers the new lock, but $problem."
       if [ "$answer" = refused ]; then
         answer_to "$host" "$port" new
-        first_peer BAD refused "program side at least"
-        [ "$(lock_age "$answer")" != new ] || bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
-      else first_peer BAD unconfirmed "program side at least" partial
+        if [ "$(lock_age "$answer")" = new ]; then
+          first_peer BAD refused "program side at least"
+          bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
+        fi
       fi
+      first_peer BAD unconfirmed "program side at least" partial
       bad "$label offers only old locks." "$problem, so I did not check that side." "$later" "Fixes: $fixes";;
   esac
   # Which side has to change?
@@ -1163,8 +1176,14 @@ relay='
     my $chunked = $head =~ /\r\nTransfer-Encoding:/i; my ($rest, $part) = (0, "");   # chunked: a size, that many bytes, and so on, until size 0
     my $leave = sub { kill KILL => getppid; exit };
     my $back = fork; my ($from, $dest, $name) = $back ? ($out, $in, "answer") : ($in, $out, "hello"); my $kept = 0;
-    my $first = 1;
+    my $first = 1; my $prefix = "";
     while (sysread $from, my $bytes, 65536) {
+      # Only mark the protocol. Never record a plain request, even when its method spans reads.
+      if ($tunnel && !$back && defined $prefix) {
+        $prefix .= substr($bytes, 0, 9 - length($prefix));
+        note("$id.http", "1") if $prefix =~ /^(GET|POST|HEAD|PUT|OPTIONS|PATCH|DELETE|TRACE|CONNECT) /;
+        undef $prefix if $prefix =~ /[^A-Z]/ || length($prefix) >= 9;
+      }
       $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^((?:HTTP/1\.\d 1(?:.+\r\n)+\r\n)*HTTP/1\.\d [2-5].*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
       if (!$tunnel && !$back && $chunked) {
         ($part, $bytes) = ($part . $bytes, "");
@@ -1234,8 +1253,9 @@ check_all() { # COMMAND...
     if [ "$to" = "$d/around" ]; then
       cat "$to"
       if [ "$report" ]; then
-        awk -F '\t' 'NF==4 && $3~/^[A-Za-z0-9_.:\[\]-]+:[0-9]+$/ {
-          printf "%s\t%s\tSTOP\twent around me\t-\n", ($2~/^[A-Za-z0-9_.+-]+$/ ? $2 : "-"), $3
+        awk -F '\t' "$ip_words"'NF==4 && $3~/^[A-Za-z0-9_.:\[\]-]+:[0-9]+$/ {
+          gsub(/[][]/,"",$3); dest=endpoint($3)
+          printf "%s\t%s\tSTOP\twent around me\t-\n", ($2~/^[A-Za-z0-9_.+-]+$/ ? $2 : "-"), (dest=="" ? "-" : dest)
         }' "$to" >>"$d/peers"
       fi
       continue
@@ -1245,7 +1265,7 @@ check_all() { # COMMAND...
     while [ "${port#0}" != "$port" ]; do port=${port#0}; done
     peer=$host:$port side=-
     case $host in *:*) if addr=$(ipv6 "$host"); then peer=$addr:$port; else : >"$id.down"; fi;; esac
-    if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
+    if { [ "$how" != CONNECT ] || [ -e "$id.http" ]; } && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
     elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"
     else
       lock=$(locks_in 02 "$id.answer") offered=$(locks_in 01 "$id.hello")

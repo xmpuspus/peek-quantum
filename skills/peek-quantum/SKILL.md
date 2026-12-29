@@ -26,7 +26,7 @@ Then run it from the folder of the project, with the full path of the file.
 | Does this server have the new lock? | `sh peek.sh example.com db.example.com:8443` |
 | Does this database or mail server have it? | `sh peek.sh server postgres://db.example.com` (also `mysql`, `smtp` and `imap`) |
 | Which images of this Dockerfile are old, and what fixes them? | `sh peek.sh fix Dockerfile` |
-| Did a test reach the intended service? | `sh peek.sh expect api.example.com run python app.py` |
+| Did the first message target the intended service? | `sh peek.sh expect api.example.com run python app.py` |
 | Did a build change the result? | `sh peek.sh compare before.tsv after.tsv` |
 | Which servers does this command talk to? | `sh peek.sh all npm install` |
 | Does SSH with this server use the new lock? | `sh peek.sh ssh github.com` |
@@ -34,7 +34,9 @@ Then run it from the folder of the project, with the full path of the file.
 | Can an old lock open the SOPS or age files in this repo, also from git history? | `sh peek.sh repo` |
 | Can I have a dated table of many servers and images? | `sh peek.sh csv all.txt > result.csv` |
 
-Before you run one of these, tell the user what it does:
+The `run` check replays the first TLS message and stops before the connection completes. Set `PEEK_REPORT=before.tsv` for the first run and `PEEK_REPORT=after.tsv` for the second. Use new files in a private folder.
+
+Before you run a check, tell the user what it does.
 
 - `all` really runs the command, to its end. Do not start a service with it.
 - `fix` and `image` download container images and start them. `list` and `csv` do that too for each line with `image`.

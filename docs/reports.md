@@ -30,7 +30,9 @@ PEEK_REPORT=after.tsv sh "$PEEK_SCRIPT" expect api.example.com image app:after p
 sh "$PEEK_SCRIPT" compare before.tsv after.tsv
 ```
 
-Set `PEEK_SCRIPT` to the full path of `peek.sh`. Peek records the local image ID and platform, including the CPU variant when the container engine supplies it. Check that your image includes the test program. Use only images you trust. A change on the server can also affect the result.
+Set `PEEK_SCRIPT` to the full path of `peek.sh`. Peek records the local image ID and platform, including the CPU variant when the container engine supplies it. If an older report lacks a CPU variant that the new report lists, record both runs with the same Peek version.
+
+Check that your image includes the test program. Use only images you trust. A change on the server can also affect the result.
 
 With two local files, you can try a comparison offline. These numbers stand in for values from an app test.
 
