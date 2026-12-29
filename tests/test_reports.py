@@ -215,7 +215,7 @@ s.sendall(data[3:])"""
             def follow(name, steps, expect=host):
                 return self.peek("expect", expect, "all", "sh", "-c", steps, PEEK_REPORT=name, wait=10)
 
-            self.check("GOOD", follow("one", first), "I saw during the run")
+            self.check("GOOD", follow("one", first), "the first server reply selected a post-quantum group on each observed connection.")
             self.check("GOOD", follow("two", f"echo secret-text; {first}; {first}"))
             self.assertNotIn("secret-text", (self.dir / "two").read_text())
             self.check("GOOD", self.peek("compare", "one", "two"), "UNCHANGED")
