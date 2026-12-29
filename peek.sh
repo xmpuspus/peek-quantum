@@ -395,6 +395,7 @@ listen() { # proxy|direct
 }
 
 # Run a program, and keep its first message. We never answer it, so the program gets no further.
+http_methods="GET HEAD OPTIONS POST PUT DELETE TRACE CONNECT PATCH PROPFIND PROPPATCH COPY LOCK MKCOL MOVE UNLOCK REPORT SEARCH"
 catch() { # COMMAND...
   # In "docker run", put our settings in place of a mark. As arguments, they win over the settings of the image and of docker.
   n=$#
@@ -409,9 +410,17 @@ catch() { # COMMAND...
     esac
   done
   { [ "$has_perl" ] || own_locale; keep_group "$d/program" "$@"; } >/dev/null 2>"$d/log" </dev/null &
-  i=0 over=0 caught=
+  i=0 over=0 caught='' http=''
   while [ $i -lt "${wait}0" ]; do
-    offered=$(locks_in 01 "$d/hello"); [ "$offered" = unfinished ] || break
+    offered=$(locks_in 01 "$d/hello")
+    if [ "$offered" = other ]; then
+      # The first read may contain only part of an HTTP method. Wait while the prefix still fits.
+      method=$(head -c 16 "$d/hello" | tr -c 'A-Z ' '?')
+      case $method in
+        *' '*) case " $http_methods " in *" ${method%% *} "*) http=yes;; esac; break;;
+        *) case " $http_methods " in *" $method"*) ;; *) break;; esac;;
+      esac
+    elif [ "$offered" != unfinished ]; then break; fi
     case $(cat "$d/wants") in ''|CONNECT*) ;; *) break;; esac
     [ ! -e "$d/program.end" ] || over=$((over + 1)); [ $over -lt 4 ] || break
     sleep 0.1; i=$((i + 1))
@@ -895,12 +904,10 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   fi
   case $offered in
     unfinished) nothing "$label";;
-    other) case $(hex -N9 "$d/hello") in
-        # GET, POST, HEAD, PUT, OPTIONS, PATCH, DELETE, TRACE or CONNECT followed by a space.
-        47455420*|504f535420*|4845414420*|50555420*|4f5054494f4e5320*|504154434820*|44454c45544520*|545241434520*|434f4e4e45435420*)
-          [ "$mode" != proxy ] || first_peer BAD HTTP
-          bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";;
-      esac
+    other) if [ "$http" ]; then
+        [ "$mode" != proxy ] || first_peer BAD HTTP
+        bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today."
+      fi
       cannot "$label sent something that is not TLS.";;
   esac
   ours=$(list_age "$offered")
@@ -930,8 +937,8 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
       if [ "$answer" = refused ]; then
         answer_to "$host" "$port" new
         if [ "$(lock_age "$answer")" = new ]; then
-          first_peer BAD refused "program side at least"
-          bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
+          first_peer BAD refused "program side at least" partial
+          bad "$label offers only old locks." "$host refused the replay and accepted the new lock in a separate check." "$later" "Fixes: $fixes"
         fi
       fi
       first_peer BAD unconfirmed "program side at least" partial
@@ -1065,7 +1072,10 @@ check_image() {
   fi
   if [ $# -gt 0 ]; then
     if [ "$report" ]; then
-      meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image") || cannot "cannot read the local image ID."
+      # Some Podman versions lack the optional Variant field in their inspection template.
+      meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image" 2>/dev/null) ||
+        { [ "$box" = podman ] && meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image"); } ||
+        cannot "cannot read the local image ID."
       image=${meta%% *} system=${meta#* } id=${image#sha256:}
       case $id in *[!0-9a-f]*) cannot "cannot read the image ID.";; esac
       [ "${#id}" = 64 ] && [ "$system" != "${system#*/}" ] || cannot "cannot read the image platform."
@@ -1090,6 +1100,7 @@ check_image() {
 # It has no key, so it cannot open a connection. Each direction has its own process, so a slow side blocks nobody.
 # shellcheck disable=SC2016
 relay='
+  my %methods = map { $_ => 1 } split / /, $ARGV[2];
   my ($dir, $script) = @ARGV; my $n = 0; my $port; my %family; my $group = getpgrp; setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
   $ENV{PATH} .= ":/bin:/usr/bin:/usr/sbin";                                  # lsof of a Mac is in the last one, and cron leaves that out
   sub note { open my $file, ">>", "$dir/$_[0]" or exit 1; binmode $file; print $file $_[1]; close $file }
@@ -1156,6 +1167,7 @@ relay='
       unlink "$dir/turn.new"; note("turn.new", ++$turn . " " . keys(%family) . " $slow\n"); rename "$dir/turn.new", "$dir/turn";
       for (!%family ? () : lines("-a", "-i", "-p", join ",", keys %family)) { my ($c, $pid, $from, $to) = @$_;
         next if !$family{$pid} || $seen{"$c $to"}++ || $to =~ /^(127\.|\[::1\]|\[(0000:){7}0001\]|.*:53$)/;
+        $c = "-" if $c =~ /[\t\r\n]/;
         note("around", "STOP\t$c\t$to\twent around me\n") }
       select undef, undef, undef, 0.05 } }
   $SIG{TERM} = sub { kill TERM => $watch; exit };
@@ -1168,7 +1180,7 @@ relay='
     $port ||= $tunnel ? 443 : 80; note("$id.to", "$host $port $how\n");
     # Which program is it? Look before we answer, because a fast one is gone after that.
     for (lines("-iTCP:" . $in->peerport)) { note("$id.who", "$_->[0]\n") if $_->[2] == $in->peerport && $_->[3] eq "127.0.0.1:" . $in->sockport }
-    my $out = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => 10);
+    my $out = IO::Socket::IP->new(PeerHost => $host, PeerPort => $port, Timeout => 10, $host =~ /:/ ? (GetAddrInfoFlags => 0) : ());
     if (!$out) { note("$id.down", ""); syswrite $in, "HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n"; exit }
     if ($tunnel) { syswrite $in, "HTTP/1.1 200 OK\r\n\r\n" }
     else { $head =~ s{^(\S+) http://[^/ ]*/?}{$1 /}; $head =~ s{\r\n(?:Connection|Proxy-[\w-]+):[^\r]*}{}gi;
@@ -1182,9 +1194,9 @@ relay='
     while (sysread $from, my $bytes, 65536) {
       # Only mark the protocol. Never record a plain request, even when its method spans reads.
       if ($tunnel && !$back && defined $prefix) {
-        $prefix .= substr($bytes, 0, 9 - length($prefix));
-        note("$id.http", "1") if $prefix =~ /^(GET|POST|HEAD|PUT|OPTIONS|PATCH|DELETE|TRACE|CONNECT) /;
-        undef $prefix if $prefix =~ /[^A-Z]/ || length($prefix) >= 9;
+        $prefix .= substr($bytes, 0, 16 - length($prefix));
+        note("$id.http", "1") if $prefix =~ /^([A-Z]+) / && $methods{$1};
+        undef $prefix if $prefix =~ /[^A-Z]/ || length($prefix) >= 16;
       }
       $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^((?:HTTP/1\.\d 1(?:.+\r\n)+\r\n)*HTTP/1\.\d [2-5].*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
       if (!$tunnel && !$back && $chunked) {
@@ -1218,7 +1230,7 @@ check_all() { # COMMAND...
   start_report
   name=${1##*/}; case $name:$1 in env:*|sh:*|bash:*|*@*:*|*:*[:=]*) name="Your command";; esac   # with one of those marks, it can be a password
   folder
-  keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
+  keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ "$http_methods" 2>/dev/null &
   i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
   # Wait for the command in the background, so that a signal to this script counts at once. A Control-C is for the command,
@@ -1306,6 +1318,8 @@ check_all() { # COMMAND...
     printf '%s\n' "$rest" | awk -F '\t' -v n="$times" '{ printf "  %-15s %-28s %s%s\n", $1, $2, $3, (n > 1 ? ", " n " times" : "") }'
   done <"$d/table"
   echo
+  # After the child exits, an interrupt while we write a report must leave it without a complete footer.
+  [ -z "$report" ] || trap 'exit 2' INT
   coverage=complete gap='' missing=''
   if [ "$expected" ] && ! awk -F '\t' -v dest="$expected" 'tolower($2)==dest && $3!="STOP" {found=1} END {exit !found}' "$d/peers"; then
     missing="expected $expected but I did not see a result for it."

@@ -521,7 +521,7 @@ class Program(Case):
             ((OLD,), (NEW, OLD), ["use an old lock, X25519.", "127.0.0.1 accepts the new one.", "does not offer it."]),
             ((NEW, OLD), (OLD,), ["use an old lock, X25519.", "offers the new one. 127.0.0.1 does not accept it."]),
             ((OLD, 0x17), (0x17,), ["use an old lock, P-256.", "does not offer the new one, and 127.0.0.1 does not accept it."]),
-            ((OLD,), (NEW,), ["offers only old locks.", "127.0.0.1 accepts only the new one."]),
+            ((OLD,), (NEW,), ["offers only old locks.", "127.0.0.1 refused the replay and accepted the new lock in a separate check."]),
             ((OLD,), (0x18,), ["offers only old locks.", "127.0.0.1 refuses the connection, so I did not check that side."]),
         ):
             with self.subTest(program), serve(picks(*server)) as host:

@@ -6,7 +6,7 @@
 
 ![pip asks for Requests in two Python images. Peek says BAD on bookworm and GOOD on trixie.](assets/hero.gif)
 
-Both images ran pip 25.0.1. On `bookworm`, pip offered only older ways to start an encrypted connection. On `trixie`, it offered post-quantum protection too.
+Both images ran pip 25.0.1 on Linux arm64. [See the exact builds and how to check them](demo/python.md). On `bookworm`, pip offered only older ways to start an encrypted connection. On `trixie`, it offered post-quantum protection too.
 
 Peek checks which method your app and server use to set up an encryption key. It shows which side needs an update. Use it to find connections that someone could record today and read years from now with a powerful enough quantum computer.
 

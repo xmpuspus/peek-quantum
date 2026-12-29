@@ -107,11 +107,20 @@ s.sendall(data[3:])"""
             self.check("BAD", self.peek("all", python, script, host, self.dir / "first", PEEK_REPORT="split"), "plain HTTP")
             self.assertIn(f"{host}\tBAD\t", (self.dir / "split").read_text())
 
+    def test_split_replay(self):
+        for method in (b"POST", b"HEAD", b"PROPFIND"):
+            python, script = self.client(method + b" / HTTP/1.1\r\n\r\n")
+            path = self.dir / script
+            pause = 'import time\ns.sendall(data.split(b" ")[0])\ntime.sleep(0.45)\ns.sendall(b" / HTTP/1.1\\r\\n\\r\\n")'
+            path.write_text(path.read_text().replace("s.sendall(data)", pause))
+            self.check("BAD", self.peek("run", python, script, "localhost:443", self.dir / "first"), "plain HTTP")
+
     def test_expected_service(self):
         with serve(picks(NEW)) as host:
             old = ["expect", host, "run", *self.client(hello((OLD,))), host, self.dir / "first"]
-            self.check("BAD", self.peek(*old, PEEK_REPORT="refused"), "accepts only the new one")
-            self.check("BAD", self.peek("compare", "refused", "refused"), "refused")
+            self.check("BAD", self.peek(*old, PEEK_REPORT="refused"), "accepted the new lock in a separate check")
+            self.assertIn("end\t-\tpartial\t1", (self.dir / "refused").read_text())
+            self.check("STOP", self.peek("compare", "refused", "refused"))
             run = ["run", *self.client(), host, self.dir / "first"]
             self.check("STOP", self.peek("expect", "metrics.example", *run), "metrics.example:443", host)
             done = self.peek("expect", host, *run, PEEK_REPORT="new.tsv", plain_web="yes")
@@ -175,6 +184,11 @@ s.sendall(data[3:])"""
             podman = self.path("perl", "nc", "true", podman=docker.replace("sha256:", ""), uname="echo Linux")
             self.check("GOOD", self.peek(*run, path=podman, wait=5, PEEK_REPORT="podman"))
             self.check("GOOD", self.peek("compare", "image", "podman"), "UNCHANGED", digest)
+            legacy = 'case "$*" in *Variant*) exit 1;; *Architecture*) echo "' + digest[7:] + ' linux/arm"; exit 0;; esac\n' + docker
+            path = self.path("perl", "nc", "true", podman=legacy, uname="echo Linux")
+            self.check("GOOD", self.peek(*run, path=path, wait=5, PEEK_REPORT="basic"))
+            self.assertIn(f"\tlinux/arm\t{digest}", (self.dir / "basic").read_text())
+            self.check("STOP", self.peek("compare", "image", "basic"))
         self.check("GOOD", self.peek("compare", "image", "image"), digest)
         text = (self.dir / "image").read_text()
         self.assertIn(f"\tlinux/arm/v7\t{digest}", text.splitlines()[0])

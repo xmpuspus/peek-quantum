@@ -11,7 +11,9 @@ sh peek.sh expect api.example.com:8443 all npm test
 
 Give a host and optional port. The default port is 443. Put IPv6 addresses in brackets, as in `[::1]:8443`. Peek uses all eight parts of the address in a report.
 
-With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
+With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP.
+
+After a refusal, a separate check can show what the server accepts. The report stays partial because the replay did not finish. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
 
 With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
 
