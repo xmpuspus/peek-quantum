@@ -895,10 +895,12 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   fi
   case $offered in
     unfinished) nothing "$label";;
-    other) if head -c 9 "$d/hello" | grep -Eq '^(GET|POST|HEAD|PUT|OPTIONS|PATCH|DELETE|TRACE|CONNECT) '; then
-        [ "$mode" != proxy ] || first_peer BAD HTTP
-        bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today."
-      fi
+    other) case $(hex -N9 "$d/hello") in
+        # GET, POST, HEAD, PUT, OPTIONS, PATCH, DELETE, TRACE or CONNECT followed by a space.
+        47455420*|504f535420*|4845414420*|50555420*|4f5054494f4e5320*|504154434820*|44454c45544520*|545241434520*|434f4e4e45435420*)
+          [ "$mode" != proxy ] || first_peer BAD HTTP
+          bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today.";;
+      esac
       cannot "$label sent something that is not TLS.";;
   esac
   ours=$(list_age "$offered")

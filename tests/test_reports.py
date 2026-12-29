@@ -56,7 +56,7 @@ class Reports(Case):
             self.check("BAD", self.peek(*run, PEEK_REPORT="unknown"))
             self.assertIn("end\t-\tpartial\t1", (self.dir / "unknown").read_text())
             self.check("STOP", self.peek("compare", "unknown", "unknown"))
-            run = ["run", *self.client(b"GET / HTTP/1.0\\r\\n\\r\\n"), host, self.dir / "first"]
+            run = ["run", *self.client(b"GET / HTTP/1.0\r\n\r\n"), host, self.dir / "first"]
             self.check("BAD", self.peek(*run, PEEK_REPORT="http"))
             self.assertIn(f"{host}\tBAD\tHTTP", (self.dir / "http").read_text())
 
@@ -69,15 +69,43 @@ class Reports(Case):
     def test_plain_tunnel(self):
         def web(line):
             line.recv(4096)
-            line.sendall(b"HTTP/1.0 200 OK\\r\\n\\r\\n")
+            line.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
 
         with serve(web) as host:
             for mode in ("run", "all"):
-                request = b"OPTIONS /private-path HTTP/1.0\\r\\n\\r\\n"
+                request = b"OPTIONS /private-path HTTP/1.0\r\n\r\n"
                 self.check("BAD", self.peek(mode, *self.client(request), host, self.dir / "first", PEEK_REPORT=mode), "plain HTTP")
                 text = (self.dir / mode).read_text()
                 self.assertIn(f"{host}\tBAD\t", text)
                 self.assertNotIn("private-path", text)
+
+            data = b"x\nGET / HTTP/1.0\r\n\r\n"
+            self.check("STOP", self.peek("run", *self.client(data), host, self.dir / "first"))
+
+    def test_split_method(self):
+        signal = self.dir / "sent"
+
+        def web(line):
+            line.recv(3)
+            signal.touch()
+            line.recv(4096)
+            line.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+
+        with serve(web) as host:
+            python, script = self.client(b"OPTIONS / HTTP/1.0\r\n\r\n")
+            pause = f"""import os, time
+s.sendall(data[:3])
+for attempt in range(100):
+    if os.path.exists({str(signal)!r}):
+        break
+    time.sleep(0.05)
+else:
+    raise RuntimeError("server never received the prefix")
+s.sendall(data[3:])"""
+            path = self.dir / script
+            path.write_text(path.read_text().replace("s.sendall(data)", pause))
+            self.check("BAD", self.peek("all", python, script, host, self.dir / "first", PEEK_REPORT="split"), "plain HTTP")
+            self.assertIn(f"{host}\tBAD\t", (self.dir / "split").read_text())
 
     def test_expected_service(self):
         with serve(picks(NEW)) as host:
