@@ -730,7 +730,7 @@ destination() {
 }
 first_peer() { # answer group
   [ -n "$report" ] || return 0
-  printf 'peer\t%s\t%s\t%s\t%s\t1\t-\nend\t-\tcomplete\t1\n' "$app" "$target" "$1" "$2" >>"$report" ||
+  printf 'peer\t%s\t%s\t%s\t%s\t1\t%s\nend\t-\tcomplete\t1\n' "$app" "$target" "$1" "$2" "${3:--}" >>"$report" ||
     cannot "I could not write the report."
 }
 check_app() { # The application supplies the group from its own completed connection.
@@ -871,7 +871,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   case $(lock_age "$answer") in
     new) first_peer GOOD "$(lock_name "$answer")"; good "$label and $host use the new lock, $(lock_name "$answer")." "This was its first connection.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
     draft) cannot "$label and $host use $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
-    old) first_peer BAD "$(lock_name "$answer")"; what="$label and $host use an old lock$over, $(lock_name "$answer").";;
+    old) selected=$(lock_name "$answer"); what="$label and $host use an old lock$over, $selected.";;
     *)
       case $answer in
         unreachable) problem="I cannot connect to $host";;
@@ -890,13 +890,14 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   answer_to "$host" "$port" new
   case $answer in refused) theirs=old;; *) theirs=$(lock_age "$answer");; esac
   case $ours:$theirs in
-    new:new) who="Both sides have the new one, but their settings put an old one first.";;
-    new:old) who="$label offers the new one. $host does not accept it.";;
-    old:new) who="$host accepts the new one. $label does not offer it.";;
-    old:old) who="$label does not offer the new one, and $host does not accept it.";;
-    new:*) who="$label offers the new one. I could not find out if $host accepts it.";;
-    *) who="$label does not offer the new one. I could not find out if $host accepts it.";;
+    new:new) side=settings who="Both sides have the new one, but their settings put an old one first.";;
+    new:old) side="server side" who="$label offers the new one. $host does not accept it.";;
+    old:new) side="program side" who="$host accepts the new one. $label does not offer it.";;
+    old:old) side="both sides" who="$label does not offer the new one, and $host does not accept it.";;
+    new:*) side=unknown who="$label offers the new one. I could not find out if $host accepts it.";;
+    *) side="program side at least" who="$label does not offer the new one. I could not find out if $host accepts it.";;
   esac
+  first_peer BAD "$selected" "$side"
   bad "$what" "$who" "$later" "Fixes: $fixes"
 }
 nothing() {
@@ -1225,7 +1226,8 @@ check_all() { # COMMAND...
   all=$(count '') old=$(count BAD) unknown=$(count STOP)
   if [ "$all" -eq 0 ]; then
     [ -z "$report" ] || printf 'end\t%s\tpartial\t0\n' "$code" >>"$report"
-    cannot "$name did not make a connection that I can see." "Command exit code $code."
+    if [ "$expected" ]; then cannot "expected $expected but I did not see a connection." "Command exit code $code."; fi
+    cannot "$name did not make a connection that I can see."
   fi
   printf '\n%s made %s connection%s:\n\n' "$name" "$all" "$([ "$all" = 1 ] || echo s)"
   while read -r times answer rest; do
@@ -1788,7 +1790,6 @@ main() {
   case $wait in ''|0*|*[!0-9]*|?????*) cannot "PEEK_WAIT must be a number of seconds, and less than 10000.";; esac
   for tool in awk od mkdir mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
   has_perl=; if perl -MIO::Socket::IP -e 1 2>/dev/null; then has_perl=yes; fi
-  [ "$has_perl" ] || [ "${1:-}" = repo ] || [ "${1:-}" = app ] || [ "${1:-}" = compare ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
   # Choose the name first. Then a Control-C cannot leave a folder that we do not know.
   # The same Control-C can also arrive twice, and the second one must not stop the cleanup.
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
@@ -1804,6 +1805,7 @@ main() {
     address "$1" 443; destination; expected=$target; shift
     if [ "${1:-}" = -- ]; then shift; set -- run "$@"; fi
   fi
+  [ "$has_perl" ] || [ "${1:-}" = repo ] || [ "${1:-}" = app ] || [ "${1:-}" = compare ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
   if [ "$expected$report" ] || [ "${1:-}" = app ]; then
     operation=${1:-}
     case $operation in

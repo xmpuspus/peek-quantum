@@ -5,6 +5,7 @@ from tests.helpers import NEW, OLD, Case, picks, serve
 
 class Reports(Case):
     def test_application(self):
+        self.check("GOOD", self.peek("expect", "my.service", "app", "my.service", "11ec", path=self.path()))
         self.check("GOOD", self.peek("app", "my.service", "11ec", PEEK_REPORT="after"), "app reported", "X25519MLKEM768")
         self.check("BAD", self.peek("app", "my.service", "001d", PEEK_REPORT="before"), "X25519")
         self.check("GOOD", self.peek("compare", "before", "after"), "IMPROVED")
@@ -38,6 +39,7 @@ class Reports(Case):
         with serve(respond) as host:
             run = ["expect", host, "run", *self.client(), host, self.dir / "first"]
             self.check("BAD", self.peek(*run, PEEK_REPORT="old"))
+            self.assertIn("server side", (self.dir / "old").read_text())
             groups[0] = NEW
             self.check("GOOD", self.peek(*run, PEEK_REPORT="new"))
             self.check("GOOD", self.peek("compare", "old", "new"), "IMPROVED", "X25519MLKEM768")
