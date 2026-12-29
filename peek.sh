@@ -94,7 +94,7 @@ lock_name() {
     6399) echo "X25519Kyber768Draft00, an old draft";; 639a) echo "SecP256r1Kyber768Draft00, an old draft";;
     0200) echo MLKEM512;; 0201) echo MLKEM768;; 0202) echo MLKEM1024;;
     001d) echo X25519;; 001e) echo X448;; 0017) echo P-256;; 0018) echo P-384;; 0019) echo P-521;;
-    010[0-4]) echo "finite-field Diffie-Hellman";; tls1.2) echo "that of TLS 1.2";; *) echo "number 0x$1";;
+    010[0-4]) echo "finite-field Diffie-Hellman 0x$1";; tls1.2) echo "that of TLS 1.2";; *) echo "number 0x$1";;
   esac
 }
 lock_age() { case $1 in 11e[9a-f]|11f0|020[012]) echo new;; 6399|639a) echo draft;; 001[789de]|010[0-4]|tls1.2) echo old;; *) echo unknown;; esac; }
@@ -721,11 +721,13 @@ put_address() { printf '%s.' "$1" | awk -v address="$here:$port" '{
 # Only a finished check writes an end record. A failed or interrupted job cannot replace a baseline.
 start_report() {
   [ -n "$report" ] || return 0
+  if [ -e "$report" ] || [ -L "$report" ]; then cannot "give me a new report file in a writable folder."; fi
   case $app in ''|*[!A-Za-z0-9_.+-]*) app="command";; esac
   (umask 077; set -C; printf 'peek-v1\t%s\t%s\t%s\t%s\n' "$operation" "${expected:--}" "$system" "$build" >"$report") 2>/dev/null ||
     cannot "give me a new report file in a writable folder."
 }
 destination() {
+  while [ "${port#0}" != "$port" ]; do port=${port#0}; done
   target=$(printf '%s:%s' "$host" "$port" | tr '[:upper:]' '[:lower:]')
 }
 first_peer() { # answer group
@@ -884,6 +886,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
       [ "$ours" != new ] || cannot "$label offers the new lock, but $problem."
       if [ "$answer" = refused ]; then
         answer_to "$host" "$port" new
+        first_peer BAD refused "program side at least"
         [ "$(lock_age "$answer")" != new ] || bad "$label offers only old locks." "$host accepts only the new one." "$later" "Fixes: $fixes"
       fi
       bad "$label offers only old locks." "$problem, so I did not check that side." "$later" "Fixes: $fixes";;
@@ -1017,9 +1020,10 @@ check_image() {
   if [ $# -gt 0 ]; then
     if [ "$report" ]; then
       meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || cannot "cannot read the local image ID."
-      build=${meta%% *} system=${meta#* }
-      case $build:$system in sha256:*:*/*) ;; *) cannot "cannot read the image platform.";; esac
-      image=$build
+      image=${meta%% *} system=${meta#* } id=${image#sha256:}
+      case $id in *[!0-9a-f]*) cannot "cannot read the image ID.";; esac
+      [ "${#id}" = 64 ] && [ "$system" != "${system#*/}" ] || cannot "cannot read the image platform."
+      build=sha256:$id
     fi
     check_command "$image" "$here" $box run --rm --init --network $net @settings@ --entrypoint '' "$image" "$@"
   fi
@@ -1197,6 +1201,7 @@ check_all() { # COMMAND...
     [ "$to" != "$d/around" ] || { cat "$to"; continue; }
     [ -e "$to" ] || break
     id=${to%.to} who=; read -r host port how <"$to"; [ ! -s "$id.who" ] || who=$(awk 'NR == 1 { print $1 }' "$id.who")
+    while [ "${port#0}" != "$port" ]; do port=${port#0}; done
     peer=$host:$port side=-
     if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
     elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"

@@ -30,4 +30,8 @@ func TestApp(t *testing.T) {
 	if _, err := Check("../../peek.sh", "another.example", nil); err == nil {
 		t.Fatal("missing connection")
 	}
+	res.TLS.VerifiedChains = nil
+	if _, err := Check("../../peek.sh", res.Request.URL.Host, res); err == nil {
+		t.Fatal("missing certificate verification")
+	}
 }

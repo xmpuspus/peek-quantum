@@ -1945,7 +1945,9 @@ class Action(Case):
         text = (ROOT / "action.yml").read_text().split("      run: |\n")[1]
         script = "\n".join(line[8:] for line in text.splitlines())
         fake = self.write(
-            "peek.sh", 'printf "<%s>" "$@" >>asked; echo >>asked; read -r code rest <codes; echo "$rest" >codes; exit "${code:-0}"'
+            "peek.sh",
+            'echo "$PEEK_REPORT" >seen; printf "<%s>" "$@" >>asked; echo >>asked; '
+            'read -r code rest <codes; echo "$rest" >codes; exit "${code:-0}"',
         )
         self.write("codes", codes + "\n")
         self.write("asked", "")
@@ -1965,6 +1967,10 @@ class Action(Case):
         self.assertEqual((self.dir / "summary").read_text().count("```"), 12, "each answer is on the summary page")
 
     def test_action_requires_a_command_for_the_destination(self):
+        scratch = self.write("peek-answer", "keep")
+        self.assertEqual(self.act(report=scratch, run="client")[0], 0)
+        self.assertEqual((self.dir / "seen").read_text().strip(), scratch)
+        self.assertEqual(Path(scratch).read_text(), "keep")
         self.assertEqual(self.act(expect="app", run="client"), (0, ["<expect><app><run><sh><-c><client>"]))
         self.assertEqual(self.act(expect="app", image="img"), (2, []))
         self.assertEqual(self.act(report="out", run="client", all="client"), (2, []))

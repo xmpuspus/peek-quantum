@@ -24,7 +24,11 @@ class Upgrade(Case):
 
     def test_output(self):
         self.write("check.sh", "exit 2")
-        self.write("sums.sh", 'test "$1:$3" = "owner:peek-quantum-1.2.3.sha256" && test -f "$2.minisig2" && exit "$RESULT"; exit 2')
+        self.write(
+            "sums.sh",
+            'test "$1:$3" = "owner:peek-quantum-1.2.3.sha256" && test -f "$2.minisig2" && '
+            'test "$(cat "$4")/$(cat "$5")" = peek.sh/peek-quantum.mcpb && exit "$RESULT"; exit 2',
+        )
         path = self.path("mv", "mktemp", curl='echo "${2##*/}" > "$4"')
         for code in (0, 1, 2):
             folder = self.dir / f"result-{code}"

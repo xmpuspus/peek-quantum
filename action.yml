@@ -39,7 +39,9 @@ runs:
         SERVER: ${{ inputs.server }}
         LIST: ${{ inputs.list }}
       run: |
-        worst=0 checks=0 out=${RUNNER_TEMP:-/tmp}/peek-answer
+        scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/peek.XXXXXXXX")
+        trap 'rm -rf "$scratch"' EXIT
+        worst=0 checks=0 out=$scratch/answer
         if [ "$EXPECT$REPORT" ]; then
           if [ -z "$RUN$ALL" ] || { [ "$RUN" ] && [ "$ALL" ]; } || [ "$SERVER$LIST" ] || { [ "$IMAGE" ] && [ "$ALL" ]; }; then
             echo "STOP: expect and report need one command." >&2

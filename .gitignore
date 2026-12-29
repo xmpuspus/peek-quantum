@@ -1,4 +1,6 @@
 tmp/
+before.tsv
+after.tsv
 __pycache__/
 *.mcpb
 *.pem

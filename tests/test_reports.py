@@ -1,10 +1,15 @@
 """Test destinations and reports on local connections."""
 
-from tests.helpers import NEW, OLD, Case, picks, serve
+from tests.helpers import NEW, OLD, Case, hello, picks, serve
 
 
 class Reports(Case):
     def test_application(self):
+        self.check("GOOD", self.peek("expect", "my.service:0443", "app", "my.service", "11ec"))
+        self.check("STOP", self.peek("app", "my.service", "11ec", PEEK_REPORT="/dev/null"))
+        for group in ("0100", "0101"):
+            self.check("BAD", self.peek("app", "my.service", group, PEEK_REPORT=group))
+        self.check("BAD", self.peek("compare", "0100", "0101"), "CHANGED", "0100", "0101")
         self.check("GOOD", self.peek("expect", "my.service", "app", "my.service", "11ec", path=self.path()))
         self.check("GOOD", self.peek("app", "my.service", "11ec", PEEK_REPORT="after"), "app reported", "X25519MLKEM768")
         self.check("BAD", self.peek("app", "my.service", "001d", PEEK_REPORT="before"), "X25519")
@@ -16,6 +21,9 @@ class Reports(Case):
 
     def test_expected_service(self):
         with serve(picks(NEW)) as host:
+            old = ["expect", host, "run", *self.client(hello((OLD,))), host, self.dir / "first"]
+            self.check("BAD", self.peek(*old, PEEK_REPORT="refused"), "accepts only the new one")
+            self.check("BAD", self.peek("compare", "refused", "refused"), "refused")
             run = ["run", *self.client(), host, self.dir / "first"]
             self.check("STOP", self.peek("expect", "metrics.example", *run), "metrics.example:443", host)
             done = self.peek("expect", host, *run, PEEK_REPORT="new.tsv", plain_web="yes")
@@ -75,6 +83,9 @@ class Reports(Case):
         with serve(picks(NEW)) as host:
             run = ["expect", host, "image", "has-tools", *self.client(), host, self.dir / "first"]
             self.check("GOOD", self.peek(*run, path=path, wait=5, PEEK_REPORT="image"))
+            podman = self.path("perl", "nc", "true", podman=docker.replace("sha256:", ""), uname="echo Linux")
+            self.check("GOOD", self.peek(*run, path=podman, wait=5, PEEK_REPORT="podman"))
+            self.check("GOOD", self.peek("compare", "image", "podman"), "UNCHANGED", digest)
         self.check("GOOD", self.peek("compare", "image", "image"), digest)
         text = (self.dir / "image").read_text()
         self.write("arm", text.replace("linux/amd64", "linux/arm64"))
@@ -97,6 +108,7 @@ class Reports(Case):
             self.check("BAD", follow("failed", f"{first}; {last}; exit 7"), "code 7")
             self.check("STOP", self.peek("compare", "one", "failed"))
             self.check("BAD", follow("both", f"{last}; {first}"))
+            self.check("BAD", self.peek("compare", "one", "both"), "ADDED")
             self.check("STOP", self.peek("compare", "both", "one"), "MISSING")
             lines = (self.dir / "both").read_text().splitlines(keepends=True)
             self.write("dropped", "".join(lines[:1] + lines[2:]))
