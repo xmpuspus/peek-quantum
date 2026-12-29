@@ -1868,16 +1868,17 @@ class Tools(Case):
         return fakes
 
     def test_one_line_for_each(self):
-        fakes = self.tools(curl=(NEW, OLD), git=(OLD,), node=None)
+        # BusyBox can find its own wget even with a private PATH. Give every shell the same five tools.
+        fakes = self.tools(curl=(NEW, OLD), git=(OLD,), node=None, wget=None)
         fakes["ssh"] = "echo kexalgorithms curve25519-sha256,mlkem768x25519-sha256"
         path = self.path("perl", "nc", "xcode-select", **fakes)
-        for shell in SHELLS[1:]:
-            self.assertIn("2 of 4 tools on this computer failed the local check.", self.peek(path=path, wait=10, shell=shell).stdout, shell)
-        done = self.peek(path=path, wait=5)
-        self.check("BAD", done, "2 of 4 tools on this computer failed the local check.", "I could not check 1 more.", RISK)
-        lines = {line.split()[1]: line.split()[0] for line in done.stdout.splitlines() if line.startswith("  ") and "/bin" in line}
-        self.assertEqual(lines, {"ssh": "BAD", "git": "BAD", "curl": "GOOD", "node": "STOP"})
-        self.assertIn("puts an old one first", done.stdout)
+        for shell in SHELLS:
+            with self.subTest(shell=shell):
+                done = self.peek(path=path, wait=10, shell=shell)
+                self.check("BAD", done, "2 of 5 tools on this computer failed the local check.", "I could not check 2 more.", RISK)
+                rows = re.findall(r"^  (GOOD|BAD|STOP) +([a-z]+) ", done.stdout, re.M)
+                self.assertCountEqual(rows, [("BAD", "ssh"), ("BAD", "git"), ("GOOD", "curl"), ("STOP", "node"), ("STOP", "wget")])
+                self.assertIn("puts an old one first", done.stdout)
 
     def test_all_good(self):
         fakes = self.tools(curl=(NEW, OLD), wget=(NEW, OLD)) | {"ssh": "echo kexalgorithms mlkem768x25519-sha256,curve25519-sha256"}
