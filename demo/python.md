@@ -14,13 +14,21 @@ pip 25.0.1 from /usr/local/lib/python3.12/site-packages/pip (python 3.12)
 From the project folder, check the image ID and pip version before you compare the answers. Docker downloads any image you do not have. Tags can change.
 
 ```sh
-for tag in bookworm trixie
-do
-  image=python:3.12-slim-$tag
-  docker run --rm --network none "$image" pip --version
-  docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image"
-  sh peek.sh image "$image" pip index versions requests -i https://PEEK/simple || test "$?" = 1
-done
+(
+  set -e
+  for tag in bookworm trixie
+  do
+    image=python:3.12-slim-$tag
+    docker run --rm --network none "$image" pip --version
+    docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}{{with .Variant}}/{{.}}{{end}}' "$image"
+    code=0
+    sh peek.sh image "$image" pip index versions requests -i https://PEEK/simple || code=$?
+    case $tag:$code in
+      bookworm:1|trixie:0) ;;
+      *) echo "The result for $tag differs from the recording." >&2; exit 1;;
+    esac
+  done
+)
 ```
 
 The local listener sees the start of the connection. This check does not send a request to PyPI or install Requests.

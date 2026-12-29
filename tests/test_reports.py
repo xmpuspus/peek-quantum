@@ -54,7 +54,9 @@ class Reports(Case):
         with serve(quiet) as host:
             run = ["run", *self.client(hello((OLD,))), host, self.dir / "first"]
             self.check("BAD", self.peek(*run, PEEK_REPORT="unknown"))
-            self.assertIn("end\t-\tpartial\t1", (self.dir / "unknown").read_text())
+            unknown = (self.dir / "unknown").read_text()
+            self.assertIn(f"{host}\tBAD\tunconfirmed\t1\tprogram side at least", unknown)
+            self.assertIn("end\t-\tpartial\t1", unknown)
             self.check("STOP", self.peek("compare", "unknown", "unknown"))
             run = ["run", *self.client(b"GET / HTTP/1.0\r\n\r\n"), host, self.dir / "first"]
             self.check("BAD", self.peek(*run, PEEK_REPORT="http"))
@@ -78,6 +80,12 @@ class Reports(Case):
                 text = (self.dir / mode).read_text()
                 self.assertIn(f"{host}\tBAD\t", text)
                 self.assertNotIn("private-path", text)
+                for word, request in (
+                    ("STOP", b"OPTIONS * RTSP/1.0\r\n\r\n"),
+                    ("BAD", b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"),
+                    ("BAD", b"VERSION-CONTROL / HTTP/1.1\r\n\r\n"),
+                ):
+                    self.check(word, self.peek(mode, *self.client(request), host, self.dir / "first"))
 
             data = b"x\nGET / HTTP/1.0\r\n\r\n"
             self.check("STOP", self.peek("run", *self.client(data), host, self.dir / "first"))
@@ -121,6 +129,8 @@ s.sendall(data[3:])"""
             self.check("BAD", self.peek(*old, PEEK_REPORT="refused"), "accepted the new lock in a separate check")
             self.assertIn("end\t-\tpartial\t1", (self.dir / "refused").read_text())
             self.check("STOP", self.peek("compare", "refused", "refused"))
+            self.write("legacy", (self.dir / "refused").read_text().replace("partial", "complete"))
+            self.check("STOP", self.peek("compare", "legacy", "legacy"))
             run = ["run", *self.client(), host, self.dir / "first"]
             self.check("STOP", self.peek("expect", "metrics.example", *run), "metrics.example:443", host)
             done = self.peek("expect", host, *run, PEEK_REPORT="new.tsv", plain_web="yes")

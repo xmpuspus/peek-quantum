@@ -394,8 +394,23 @@ listen() { # proxy|direct
   port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
 }
 
+# Read at most the first request line. Match the protocol too, since RTSP also uses OPTIONS.
+http_line() {
+  od -An -v -tu1 -N8192 "$1" | awk '
+    { for (i=1; i<=NF; i++) {
+        n++
+        if ($i==10) { sub(/\r$/, "", line); done=1; exit }
+        if (($i<32 && $i!=13) || $i>126 || (n==1 && ($i<65 || $i>90))) { other=1; exit }
+        line=line sprintf("%c",$i)
+      }
+    }
+    END {
+      if (other) exit
+      if (!done) { if (n<8192) print "more"; exit }
+      if (line ~ /^[A-Z][A-Z0-9_-]* [!-~]+ HTTP\/1\.[01]$/ || line=="PRI * HTTP/2.0") print "yes"
+    }'
+}
 # Run a program, and keep its first message. We never answer it, so the program gets no further.
-http_methods="GET HEAD OPTIONS POST PUT DELETE TRACE CONNECT PATCH PROPFIND PROPPATCH COPY LOCK MKCOL MOVE UNLOCK REPORT SEARCH"
 catch() { # COMMAND...
   # In "docker run", put our settings in place of a mark. As arguments, they win over the settings of the image and of docker.
   n=$#
@@ -414,12 +429,8 @@ catch() { # COMMAND...
   while [ $i -lt "${wait}0" ]; do
     offered=$(locks_in 01 "$d/hello")
     if [ "$offered" = other ]; then
-      # The first read may contain only part of an HTTP method. Wait while the prefix still fits.
-      method=$(head -c 16 "$d/hello" | tr -c 'A-Z ' '?')
-      case $method in
-        *' '*) case " $http_methods " in *" ${method%% *} "*) http=yes;; esac; break;;
-        *) case " $http_methods " in *" $method"*) ;; *) break;; esac;;
-      esac
+      http=$(http_line "$d/hello")
+      [ "$http" = more ] || break
     elif [ "$offered" != unfinished ]; then break; fi
     case $(cat "$d/wants") in ''|CONNECT*) ;; *) break;; esac
     [ ! -e "$d/program.end" ] || over=$((over + 1)); [ $over -lt 4 ] || break
@@ -822,6 +833,8 @@ compare_reports() {
       if (NF!=7 || $1!="peer" || $2!~/^[A-Za-z0-9_.+-]+$/ || $3!~/^[A-Za-z0-9_.:-]+:[0-9]+$/ ||
           $4!~/^(GOOD|BAD)$/ || $5=="" || $6!~/^[1-9][0-9]*$/) fail()
       $3=endpoint($3); if ($3=="") fail()
+      # Older versions could label a refusal as complete without a successful replay.
+      if ($5=="refused" || $5=="unconfirmed") fail()
       count[f]+=$6
       if ($3==expect || expect=="-") met[f]=1
       k=$2 " " $3; keys[k]=1; seen[f,k]=1
@@ -904,7 +917,7 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   fi
   case $offered in
     unfinished) nothing "$label";;
-    other) if [ "$http" ]; then
+    other) if [ "$http" = yes ]; then
         [ "$mode" != proxy ] || first_peer BAD HTTP
         bad "$label talks without any lock." "It uses plain HTTP, so anybody on the way can read it today."
       fi
@@ -1100,7 +1113,6 @@ check_image() {
 # It has no key, so it cannot open a connection. Each direction has its own process, so a slow side blocks nobody.
 # shellcheck disable=SC2016
 relay='
-  my %methods = map { $_ => 1 } split / /, $ARGV[2];
   my ($dir, $script) = @ARGV; my $n = 0; my $port; my %family; my $group = getpgrp; setpgrp; $SIG{CHLD} = "IGNORE"; $SIG{PIPE} = "IGNORE";
   $ENV{PATH} .= ":/bin:/usr/bin:/usr/sbin";                                  # lsof of a Mac is in the last one, and cron leaves that out
   sub note { open my $file, ">>", "$dir/$_[0]" or exit 1; binmode $file; print $file $_[1]; close $file }
@@ -1194,9 +1206,9 @@ relay='
     while (sysread $from, my $bytes, 65536) {
       # Only mark the protocol. Never record a plain request, even when its method spans reads.
       if ($tunnel && !$back && defined $prefix) {
-        $prefix .= substr($bytes, 0, 16 - length($prefix));
-        note("$id.http", "1") if $prefix =~ /^([A-Z]+) / && $methods{$1};
-        undef $prefix if $prefix =~ /[^A-Z]/ || length($prefix) >= 16;
+        $prefix .= substr($bytes, 0, 8192 - length($prefix));
+        note("$id.http", "1") if $prefix =~ m{^(?:[A-Z][A-Z0-9_-]* [!-~]+ HTTP/1\.[01]|PRI \* HTTP/2\.0)\r?\n};
+        undef $prefix if $prefix =~ /^[^A-Z]|\n/ || length($prefix) >= 8192;
       }
       $first = 0 if $back && !$tunnel && $first && ($bytes =~ s{^((?:HTTP/1\.\d 1(?:.+\r\n)+\r\n)*HTTP/1\.\d [2-5].*\r\n)}{$1Connection: close\r\n} || $bytes !~ m{^HTTP/1\.\d 1});
       if (!$tunnel && !$back && $chunked) {
@@ -1230,7 +1242,7 @@ check_all() { # COMMAND...
   start_report
   name=${1##*/}; case $name:$1 in env:*|sh:*|bash:*|*@*:*|*:*[:=]*) name="Your command";; esac   # with one of those marks, it can be a password
   folder
-  keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ "$http_methods" 2>/dev/null &
+  keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
   i=0; while [ ! -s "$d/port" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
   port=$(cat "$d/port" 2>/dev/null) || cannot "I cannot listen on this computer."
   # Wait for the command in the background, so that a signal to this script counts at once. A Control-C is for the command,
@@ -1267,8 +1279,12 @@ check_all() { # COMMAND...
     if [ "$to" = "$d/around" ]; then
       cat "$to"
       if [ "$report" ]; then
-        awk -F '\t' "$ip_words"'NF==4 && $3~/^[A-Za-z0-9_.:\[\]-]+:[0-9]+$/ {
-          gsub(/[][]/,"",$3); dest=endpoint($3)
+        awk -F '\t' "$ip_words"'NF==4 {
+          dest=""
+          if ($3~/^[A-Za-z0-9_.:%\[\]-]+:[0-9]+$/) {
+            gsub(/[][]/,"",$3)
+            dest=($3 ~ /%/ ? $3 : endpoint($3))
+          }
           printf "%s\t%s\tSTOP\twent around me\t-\n", ($2~/^[A-Za-z0-9_.+-]+$/ ? $2 : "-"), (dest=="" ? "-" : dest)
         }' "$to" >>"$d/peers"
       fi

@@ -13,7 +13,7 @@ Give a host and optional port. The default port is 443. Put IPv6 addresses in br
 
 With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP.
 
-After a refusal, a separate check can show what the server accepts. The report stays partial because the replay did not finish. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
+After a refusal, a separate check can show what the server accepts. The report stays partial because the replay did not finish. Peek also refuses to compare older reports that mark a refusal as complete. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
 
 With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
 
