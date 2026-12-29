@@ -100,6 +100,9 @@ class Docs(unittest.TestCase):
         answers = {r["image"]: r["answer"] for r in rows if r["tool"] == LANGUAGE[r["image"].split(":")[0]]}
         listed = [line for line in (ROOT / "survey/images.txt").read_text().splitlines() if not line.startswith("#")]
         self.assertEqual(sorted(answers), sorted(listed))
+        ssl = {r["image"]: r["answer"] for r in rows if r["tool"] == "openssl"}
+        different = sum(answers[tag] != value for tag, value in ssl.items())
+        self.assertIn(f"In {different} of {len(ssl)} images", (ROOT / "README.md").read_text())
         old = {image for image, answer in answers.items() if answer == "BAD"}
         self.assertEqual({a for a in answers.values()}, {"GOOD", "BAD"})
         # The rule in the README: for three languages Debian decides, and for Java the version does.
@@ -114,7 +117,7 @@ class Docs(unittest.TestCase):
         self.assertTrue(all(re.fullmatch(r"sha256:[0-9a-f]{64}", r["digest"]) for r in rows))
 
     def test_commands_have_the_right_form(self):
-        known = {"run", "all", "image", "fix", "server", "ssh", "repo", "list", "csv"}
+        known = {"run", "all", "image", "fix", "server", "ssh", "repo", "list", "csv", "expect", "compare", "app"}
         seen = set()
         for page in PAGES:
             for text in blocks(page, "sh", ""):
@@ -133,7 +136,7 @@ class Docs(unittest.TestCase):
     def test_action_inputs(self):
         action = (ROOT / "action.yml").read_text()
         inputs = set(re.findall(r"^  (\w+):$", action.split("runs:")[0], re.M))
-        self.assertEqual(inputs, {"run", "all", "image", "server", "list"})
+        self.assertEqual(inputs, {"run", "all", "image", "server", "list", "expect", "report"})
         for page in PAGES:
             for text in blocks(page, "yaml"):
                 for block in re.findall(r"uses: xmpuspus/peek-quantum@\S+\n\s+with:\n((?:\s+\w+: .+\n)+)", text):

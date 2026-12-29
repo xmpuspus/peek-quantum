@@ -11,6 +11,9 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 | Check | GOOD means |
 |---|---|
 | `run`, and `image` with a command | This program and this server picked the new lock a moment ago, for the first connection of the command |
+| `expect` | Peek saw a result for the requested host and port. The limits of the chosen check still apply. |
+| `compare` | The second report has a GOOD for each earlier program and destination and only GOOD rows. |
+| `app` | The group that your application reports is on the list of new groups. Peek trusts the input. |
 | `all` | Every connection in the table used the new lock |
 | `run` with `PEEK`, `image` without a command, or no words | This program offers the new lock. The server must accept it too |
 | `server` | This server accepted the new lock a moment ago, in a first message that is as long as the one of most programs. If the name has several addresses, that is true for each one that answered, up to 16 |
@@ -57,6 +60,7 @@ For a wrong BAD or a wrong STOP, open a normal issue.
 - `image` runs a container without the start script of the image. Your variables and folders stay outside.
 - On Linux, that container uses the network of your computer. So check only images that you trust.
 - It writes to one new temporary folder, and it removes that folder at the end.
+- `PEEK_REPORT` can include private program names, hosts, ports and image IDs. Peek does not sign reports. Compare only trusted reports.
 - It does not send reports, and it does not look for updates.
 - The MCP server (`mcp/server.pl`) can check servers, SSH and the tools on this computer. It cannot start `run`, `all`, `image`, `fix` or `repo`.
 - The MCP server accepts only a kind of server, a host name and a port. It refuses an address with a user or a password. It starts the script without a shell in between.

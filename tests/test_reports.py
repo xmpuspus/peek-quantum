@@ -1,0 +1,87 @@
+"""Test destinations and reports on local connections."""
+
+from tests.helpers import NEW, OLD, Case, picks, serve
+
+
+class Reports(Case):
+    def test_application(self):
+        self.check("GOOD", self.peek("app", "my.service", "11ec", PEEK_REPORT="after"), "app reported", "X25519MLKEM768")
+        self.check("BAD", self.peek("app", "my.service", "001d", PEEK_REPORT="before"), "X25519")
+        self.check("GOOD", self.peek("compare", "before", "after"), "IMPROVED")
+        self.check("STOP", self.peek("app", "my.service", "0000"))
+        self.check("STOP", self.peek("app", "my.service", "11ec-missing"))
+        self.check("STOP", self.peek("expect", "my.service", "app", "other.service", "11ec"))
+        self.check("STOP", self.peek("app", "https://me:password@my.service", "11ec"))
+
+    def test_expected_service(self):
+        with serve(picks(NEW)) as host:
+            run = ["run", *self.client(), host, self.dir / "first"]
+            self.check("STOP", self.peek("expect", "metrics.example", *run), "metrics.example:443", host)
+            self.check("GOOD", self.peek("expect", host, *run, PEEK_REPORT="new.tsv"), "X25519MLKEM768")
+            data = (self.dir / "new.tsv").read_text()
+            self.assertIn("X25519MLKEM768", data)
+            self.assertNotIn("client.py", data)
+            self.check("STOP", self.peek("expect", host, *run, PEEK_REPORT="new.tsv"), "new report")
+            self.assertEqual((self.dir / "new.tsv").read_text(), data)
+            self.check("STOP", self.peek("expect", host, "run", *self.client(), "PEEK", self.dir / "first"))
+            self.check("STOP", self.peek("expect", "name:password@example.com", *run))
+            self.check("STOP", self.peek("expect", host, "image", "local"))
+            self.check("STOP", self.peek("expect", host, "run", "true", PEEK_REPORT="missing"))
+            self.check("STOP", self.peek("compare", "new.tsv", "missing"))
+
+    def test_replayed_comparison(self):
+        groups = [OLD]
+
+        def respond(line):
+            picks(*groups)(line)
+
+        with serve(respond) as host:
+            run = ["expect", host, "run", *self.client(), host, self.dir / "first"]
+            self.check("BAD", self.peek(*run, PEEK_REPORT="old"))
+            groups[0] = NEW
+            self.check("GOOD", self.peek(*run, PEEK_REPORT="new"))
+            self.check("GOOD", self.peek("compare", "old", "new"), "IMPROVED", "X25519MLKEM768")
+            self.check("BAD", self.peek("compare", "new", "old"), "REGRESSION", "X25519")
+            self.check("BAD", self.peek("compare", "old", "old"))
+            self.check("GOOD", self.peek("compare", "new", "new"), "UNCHANGED")
+            self.write("partial", (self.dir / "new").read_text().split("end\t")[0])
+            self.check("STOP", self.peek("compare", "new", "partial"))
+            self.check("STOP", self.peek("compare", "absent", "new"))
+
+    def test_image(self):
+        from tests import test_checks
+
+        digest = "sha256:" + "f" * 64
+        docker = test_checks.Tools.DOCKER.replace("DIR", str(self.dir)).replace(
+            "case $* in *own-proxy)", f'case $* in *Architecture*) echo "{digest} linux/amd64";; *own-proxy)'
+        )
+        path = self.path("perl", "nc", "true", docker=docker, uname="echo Linux")
+        with serve(picks(NEW)) as host:
+            run = ["expect", host, "image", "has-tools", *self.client(), host, self.dir / "first"]
+            self.check("GOOD", self.peek(*run, path=path, wait=5, PEEK_REPORT="image"))
+        self.check("GOOD", self.peek("compare", "image", "image"), digest)
+        text = (self.dir / "image").read_text()
+        self.write("arm", text.replace("linux/amd64", "linux/arm64"))
+        self.check("STOP", self.peek("compare", "image", "arm"))
+
+    def test_whole(self):
+        with serve(picks(NEW)) as host, serve(picks(OLD)) as other:
+            client = " ".join(self.client())
+            first = f"{client} {host} {self.dir}/first"
+            last = f"{client} {other} {self.dir}/first"
+
+            def follow(name, steps, expect=host):
+                return self.peek("expect", expect, "all", "sh", "-c", steps, PEEK_REPORT=name, wait=10)
+
+            self.check("GOOD", follow("one", first))
+            self.check("GOOD", follow("two", f"echo secret-text; {first}; {first}"))
+            self.assertNotIn("secret-text", (self.dir / "two").read_text())
+            self.check("GOOD", self.peek("compare", "one", "two"), "UNCHANGED")
+            self.check("STOP", follow("missing", first, other), "expected", other)
+            self.check("BAD", follow("failed", f"{first}; {last}; exit 7"), "code 7")
+            self.check("STOP", self.peek("compare", "one", "failed"))
+            self.check("BAD", follow("both", f"{last}; {first}"))
+            self.check("STOP", self.peek("compare", "both", "one"), "MISSING")
+            lines = (self.dir / "both").read_text().splitlines(keepends=True)
+            self.write("dropped", "".join(lines[:1] + lines[2:]))
+            self.check("STOP", self.peek("compare", "one", "dropped"))

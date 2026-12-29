@@ -28,8 +28,20 @@ Tell us the command, the answer and your system. If you can, also say what `open
 ## Make a release
 
 1. Change the version in `peek.sh`, `CHANGELOG.md`, `mcp/`, `skills/` and each `peek-quantum@v` in the documents. A test finds the ones that you forget.
-2. After the merge, take a clean copy of `main` and run `sh mcp/pack.sh` there. It writes `peek-quantum.mcpb`, the file for Claude Desktop.
-3. Make the release `vX.Y.Z` for the commit of that copy, with two files from it: `peek.sh` and `peek-quantum.mcpb`.
+2. From a clean checkout of the merge commit, run `sh release.sh /path/to/new-folder`.
+3. Check the two files in that private folder. Sign the versioned list with the release key.
+4. Make a draft for that commit. Include `peek.sh`, `peek-quantum.mcpb`, the list and its `.minisig2` signature.
+5. Download the draft into another private folder. Check it with the pinned public key before publication.
+
+```sh
+# In the first folder
+minisign -S -s "$SIGNING_KEY" -m "peek-quantum-$version.sha256"
+# In the downloaded draft
+list=peek-quantum-$version.sha256
+sh "$PASTE/sums.sh" "$PEEK_KEY" "$list" "$list" peek.sh peek-quantum.mcpb
+```
+
+Use a version such as `0.5.0` and tag `v0.5.0`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
 
 GitHub locks a release, so you cannot add a file later.
 

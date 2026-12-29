@@ -22,6 +22,7 @@ sh tests/small.sh
 
 | File | What it proves |
 |---|---|
+| `test_reports.py` | The destination must match. The comparison ignores retries and stops for an incomplete run. |
 | `test_messages.py` | The reader finds the right lock in good messages. The right bytes in the wrong place, cut messages and wrong lengths do not fool it. A second reader in Python agrees on 1,200 damaged messages. |
 | `test_checks.py` | All checks give the right word, blame the right side, and end with the right number. This holds in every shell on the computer, with Perl and with `nc`. The script removes its files and stops the programs that it started, also after Control-C. A program that goes around `all` does not get a GOOD. |
 | `test_databases.py` | A database or a mail server gets the right plain words, and then the usual check. Small stand-ins refuse, break off, or do not encrypt. The answers do not repeat a password. |

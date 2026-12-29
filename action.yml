@@ -4,6 +4,12 @@ branding:
   icon: lock
   color: blue
 inputs:
+  expect:
+    description: "Required destination (host or host:port) for a run, all or image with run."
+    default: ""
+  report:
+    description: "Write one command report to a new file. It can contain private host names."
+    default: ""
   run:
     description: "A harmless command that connects to a server. It stops at its first message, unless it ignores proxy settings."
     default: ""
@@ -25,6 +31,8 @@ runs:
     - shell: sh
       env:
         PEEK: ${{ github.action_path }}/peek.sh
+        EXPECT: ${{ inputs.expect }}
+        REPORT: ${{ inputs.report }}
         RUN: ${{ inputs.run }}
         ALL: ${{ inputs.all }}
         IMAGE: ${{ inputs.image }}
@@ -32,14 +40,22 @@ runs:
         LIST: ${{ inputs.list }}
       run: |
         worst=0 checks=0 out=${RUNNER_TEMP:-/tmp}/peek-answer
+        if [ "$EXPECT$REPORT" ]; then
+          if [ -z "$RUN$ALL" ] || { [ "$RUN" ] && [ "$ALL" ]; } || [ "$SERVER$LIST" ] || { [ "$IMAGE" ] && [ "$ALL" ]; }; then
+            echo "STOP: expect and report need one command." >&2
+            exit 2
+          fi
+        fi
         # Show each answer in the log and on the summary page of the run.
         check() {
           checks=$((checks + 1)) code=0
           # A file and not a pipe, because a program that your command leaves behind would keep a pipe open.
-          sh "$PEEK" "$@" >"$out" || code=$?
+          kind=$1
+          [ -z "$EXPECT" ] || set -- expect "$EXPECT" "$@"
+          PEEK_REPORT="$REPORT" sh "$PEEK" "$@" >"$out" || code=$?
           cat "$out"; [ "$code" -le "$worst" ] || worst=$code
           # The log of your own command can be long, so the summary page gets only our lines.
-          [ "$1" != all ] || { grep -n '^Your command made [0-9]* connection' "$out" | tail -n 1 >"$out.line"
+          [ "$kind" != all ] || { grep -n '^Your command made [0-9]* connection' "$out" | tail -n 1 >"$out.line"
             if [ -s "$out.line" ]; then sed "1,$(($(cut -d: -f1 "$out.line") - 1))d" "$out"; else grep -A 2 '^STOP: ' "$out" | tail -n 3; fi >"$out.end"; mv "$out.end" "$out"; }
           [ -z "${GITHUB_STEP_SUMMARY:-}" ] || { echo '```'; cat "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
         }

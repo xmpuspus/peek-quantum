@@ -14,7 +14,7 @@ compatibility: Needs sh, awk, od, and Perl or nc. The check of a repo needs Perl
 Download it into a new temporary folder. Use a file that is already there only if the user points to it:
 
 ```sh
-cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.4.0/peek.sh && pwd
+cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.0/peek.sh && pwd
 ```
 
 Then run it from the folder of the project, with the full path of the file.
@@ -26,6 +26,8 @@ Then run it from the folder of the project, with the full path of the file.
 | Does this server have the new lock? | `sh peek.sh example.com db.example.com:8443` |
 | Does this database or mail server have it? | `sh peek.sh server postgres://db.example.com` (also `mysql`, `smtp` and `imap`) |
 | Which images of this Dockerfile are old, and what fixes them? | `sh peek.sh fix Dockerfile` |
+| Did a test reach the intended service? | `sh peek.sh expect api.example.com run python app.py` |
+| Did a build change the result? | `sh peek.sh compare before.tsv after.tsv` |
 | Which servers does this command talk to? | `sh peek.sh all npm install` |
 | Does SSH with this server use the new lock? | `sh peek.sh ssh github.com` |
 | Which tools on this computer are old? | `sh peek.sh` |

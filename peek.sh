@@ -6,6 +6,9 @@
 #   sh peek.sh server HOST...    one or more servers
 #   sh peek.sh server postgres://HOST
 #                                a database (or mysql, smtp, imap)
+#   sh peek.sh expect HOST[:PORT] run COMMAND...   require this destination with run, image or all
+#   sh peek.sh app HOST[:PORT] GROUP_HEX    read a group from a trusted app test
+#   sh peek.sh compare BEFORE AFTER    compare two reports from PEEK_REPORT
 #   sh peek.sh run COMMAND...    the first connection of a command
 #   sh peek.sh all COMMAND...    a whole command, to its end
 #   sh peek.sh image IMAGE [COMMAND...]
@@ -20,7 +23,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.4.0, MIT License
+# Version 0.5.0, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -714,10 +717,94 @@ put_address() { printf '%s.' "$1" | awk -v address="$here:$port" '{
     done = done (alone ? address : "PEEK") }
   printf "%s%s", (NR > 1 ? "\n" : ""), done $0 }'; }
 
-# Run "COMMAND..." after "PREFIX...", catch its first message, show that to the real server, and read the answer.
+# Keep reports separate from stdout, which can contain a whole build log.
+# Only a finished check writes an end record. A failed or interrupted job cannot replace a baseline.
+start_report() {
+  [ -n "$report" ] || return 0
+  case $app in ''|*[!A-Za-z0-9_.+-]*) app="command";; esac
+  (umask 077; set -C; printf 'peek-v1\t%s\t%s\t%s\t%s\n' "$operation" "${expected:--}" "$system" "$build" >"$report") 2>/dev/null ||
+    cannot "give me a new report file in a writable folder."
+}
+destination() {
+  target=$(printf '%s:%s' "$host" "$port" | tr '[:upper:]' '[:lower:]')
+}
+first_peer() { # answer group
+  [ -n "$report" ] || return 0
+  printf 'peer\t%s\t%s\t%s\t%s\t1\t-\nend\t-\tcomplete\t1\n' "$app" "$target" "$1" "$2" >>"$report" ||
+    cannot "I could not write the report."
+}
+check_app() { # The application supplies the group from its own completed connection.
+  [ $# = 2 ] || cannot "give me a host and four hex digits from the app."
+  case $1 in ''|*[!A-Za-z0-9_.:\[\]-]*) cannot "give just a host and optional port.";; esac
+  address "$1" 443; destination
+  [ -z "$expected" ] || [ "$target" = "$expected" ] || cannot "expected $expected but the app reported $target."
+  case $2 in [0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) ;; *) cannot "give four hex digits for the group.";; esac
+  selected=$(printf %s "$2" | tr ABCDEF abcdef)
+  start_report
+  group=$(lock_name "$selected")
+  case $(lock_age "$selected") in
+    new) first_peer GOOD "$group"; good "the app reported $group for $target.";;
+    old) first_peer BAD "$group"; bad "the app reported $group for $target.";;
+    *) cannot "the app reported an unknown group or a draft for $target.";;
+  esac
+}
+# Refuse partial files and different scopes. Each process and destination can have more than one group.
+compare_reports() {
+  [ -f "$1" ] && [ -f "$2" ] || cannot "give me two report files."
+  case $1 in /*) before=$1;; *) before=./$1;; esac
+  case $2 in /*) after=$2;; *) after=./$2;; esac
+  awk -F '\t' '
+    function fail() { broken=1; exit 2 }
+    FNR==1 {
+      f++
+      if (NF!=5 || $1!="peek-v1" || $2!~/^(run|all|image|app)$/) fail()
+      if ($2=="image" && ($4!~/^[a-z0-9]+\/[a-z0-9_]+$/ || $5!~/^sha256:[0-9a-f]+$/ || length($5)!=71)) fail()
+      if ($2!="image" && ($4!="-" || $5!="-")) fail()
+      scope=$2 FS $3 FS $4
+      if (f==2 && scope!=first) fail()
+      first=scope; expect=$3; image[f]=$5; mode=$2; next
+    }
+    ended[f] { fail() }
+    $1=="end" {
+      if (NF!=4 || $4!=count[f] || $3!="complete" || $2!=(mode=="all" ? "0" : "-")) fail()
+      ended[f]=1; next
+    }
+    {
+      if (NF!=7 || $1!="peer" || $2!~/^[A-Za-z0-9_.+-]+$/ || $3!~/^[A-Za-z0-9_.:-]+:[0-9]+$/ ||
+          $4!~/^(GOOD|BAD)$/ || $5=="" || $6!~/^[1-9][0-9]*$/) fail()
+      count[f]+=$6
+      if ($3==expect || expect=="-") met[f]=1
+      k=$2 " " $3; keys[k]=1; seen[f,k]=1
+      if (!has[f,k,$5]++) {
+        groups[f,k]=groups[f,k] (groups[f,k] ? ", " : "") $5
+        if (f==2 && !has[1,k,$5]) changed[k]=1
+        kinds[f,k]++
+      }
+      if ($4=="BAD") { old[f,k]=1; if (f==2) bad=1 }
+    }
+    END {
+      if (broken || f!=2 || !ended[1] || !ended[2] || !met[1] || !met[2]) exit 2
+      if (mode=="image") print "Images: " image[1] " -> " image[2]
+      for (k in keys) {
+        if (!seen[2,k]) { status="MISSING"; missing=1 }
+        else if (!seen[1,k]) status="ADDED"
+        else if (old[1,k] && !old[2,k]) status="IMPROVED"
+        else if (!old[1,k] && old[2,k]) status="REGRESSION"
+        else status=(!changed[k] && kinds[1,k]==kinds[2,k] ? "UNCHANGED" : "CHANGED")
+        print status, k, (groups[1,k] ? groups[1,k] : "-"), "->", (groups[2,k] ? groups[2,k] : "-")
+      }
+      exit (missing ? 2 : (bad ? 4 : 3))
+    }' "$before" "$after" && result=0 || result=$?
+  case $result in
+    3) good "the current report has only new locks for the connections shown.";;
+    4) bad "the current report still has old locks or plain traffic.";;
+    *) cannot "reports differ in scope, lack a connection or are incomplete.";;
+  esac
+}
+
 check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   label=$1 here=$2; shift 2
-  mode=proxy ssh_to=
+  mode=proxy plain_web='' ssh_to=
   for word; do
     ! has_mark "$word" || mode=direct
     case $word in
@@ -726,6 +813,8 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
         ssh_to=$number$who$(printf %s "$to" | tr -d '[]');;
       *[!A-Za-z0-9._@-]*@*:*) ;; *@*:*) ssh_to=${word%%:*};; esac
   done
+  if [ "$expected$report" ] && [ "$mode" = direct ]; then cannot "PEEK tests an offer only. Give the real destination."; fi
+  start_report
   listen $mode
   n=$#
   while [ "$n" -gt 0 ]; do   # write our address in place of the word PEEK
@@ -753,9 +842,15 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   if [ "$mode" = proxy ]; then
     case $wants in
       CONNECT\ *) wants=${wants#* }; address "${wants%% *}" 443;;
-      *\ http://*) wants=${wants#* }; address "${wants%% *}" 80; bad "$label talks to $host without any lock." "It uses plain HTTP, so anybody on the way can read it today.";;
+      *\ http://*) wants=${wants#* }; address "${wants%% *}" 80; plain_web=yes;;
       *) nothing "$label";;
     esac
+    destination
+    if [ "$expected" ] && [ "$target" != "$expected" ]; then cannot "expected $expected but the first connection was $target."; fi
+    if [ "$plain_web" ]; then
+      first_peer BAD HTTP
+      bad "$label talks to $host without any lock." "It uses plain HTTP, so anybody on the way can read it today."
+    fi
   fi
   case $offered in
     unfinished) nothing "$label";;
@@ -774,9 +869,9 @@ check_command() { # LABEL ADDRESS_OF_THIS_COMPUTER COMMAND...
   # A server can pick only what the program offers.
   case " $offered tls1.2 refused unreachable proxy " in *" $answer "*) ;; *) answer=other;; esac
   case $(lock_age "$answer") in
-    new) good "$label and $host use the new lock, $(lock_name "$answer")." "This was its first connection.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
+    new) first_peer GOOD "$(lock_name "$answer")"; good "$label and $host use the new lock, $(lock_name "$answer")." "This was its first connection.$([ "$image" ] || echo ' For a whole command: sh peek.sh all')";;
     draft) cannot "$label and $host use $(lock_name "$answer") of the new lock." "Many servers do not accept it any more, so update $label.";;
-    old) what="$label and $host use an old lock$over, $(lock_name "$answer").";;
+    old) first_peer BAD "$(lock_name "$answer")"; what="$label and $host use an old lock$over, $(lock_name "$answer").";;
     *)
       case $answer in
         unreachable) problem="I cannot connect to $host";;
@@ -917,6 +1012,12 @@ check_image() {
       cannot "I cannot get the image $image." "$(printf '%s\n' "$why" | first_line)"; }
   fi
   if [ $# -gt 0 ]; then
+    if [ "$report" ]; then
+      meta=$($box image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image") || cannot "cannot read the local image ID."
+      build=${meta%% *} system=${meta#* }
+      case $build:$system in sha256:*:*/*) ;; *) cannot "cannot read the image platform.";; esac
+      image=$build
+    fi
     check_command "$image" "$here" $box run --rm --init --network $net @settings@ --entrypoint '' "$image" "$@"
   fi
   # shellcheck disable=SC2016
@@ -1055,6 +1156,7 @@ check_all() { # COMMAND...
   [ -r /proc/net/tcp ] || [ -x /usr/sbin/lsof ] || command -v lsof >/dev/null 2>&1 || cannot "I need lsof to follow a whole command on this system."
   [ -r /proc/net/tcp ] || PATH=$PATH:/usr/sbin perl -MIO::Socket::INET -e 'my $s = IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1") or exit 1;
     exit(`lsof -nP -a -p $$ -iTCP -Fn 2>/dev/null` !~ /:@{[$s->sockport]}$/m)' || cannot "lsof does not work here, so I could miss connections."
+  start_report
   name=${1##*/}; case $name:$1 in env:*|sh:*|bash:*|*@*:*|*:*[:=]*) name="Your command";; esac   # with one of those marks, it can be a password
   folder
   keep "$d/line" perl -MSocket -MIO::Socket::IP -e "$relay" "$d" $$ 2>/dev/null &
@@ -1087,10 +1189,12 @@ check_all() { # COMMAND...
   quit_group "$d/line" KILL
 
   # One line for each connection: the word, the program, the server and its lock. Then count the same lines.
+  : >"$d/peers" || cannot "cannot prepare the results."
   : >>"$d/around"; for to in "$d/around" "$d"/*.to; do
     [ "$to" != "$d/around" ] || { cat "$to"; continue; }
     [ -e "$to" ] || break
     id=${to%.to} who=; read -r host port how <"$to"; [ ! -s "$id.who" ] || who=$(awk 'NR == 1 { print $1 }' "$id.who")
+    peer=$host:$port side=-
     if [ "$how" != CONNECT ] && [ ! -e "$id.down" ]; then answer=BAD lock="no lock, plain HTTP"; [ "$port" = 80 ] || host=$host:$port
     elif [ -e "$id.down" ] || [ ! -s "$id.hello" ] || [ ! -s "$id.answer" ]; then answer=STOP lock="did not connect"
     else
@@ -1111,25 +1215,51 @@ check_all() { # COMMAND...
       fi
       [ "$port" = 443 ] || host=$host:$port
     fi
+    if [ "$expected$report" ]; then
+      case $who in ''|*[!A-Za-z0-9_.+-]*) who=-;; esac
+      printf '%s\t%s\t%s\t%s\t%s\n' "$who" "$peer" "$answer" "${lock%%,*}" "$side" >>"$d/peers"
+    fi
     printf '%s\t%s\t%s\t%s\n' "$answer" "${who:--}" "$host" "$lock"
   done | tr -cd '\011\012\040-\176' | sort | uniq -c | sort -k2,2 -k1,1nr >"$d/table"
   count() { awk -v word="$1" 'word == "" || $2 == word { n += $1 } END { print n + 0 }' "$d/table"; }
   all=$(count '') old=$(count BAD) unknown=$(count STOP)
-  [ "$all" -gt 0 ] || cannot "$name did not make a connection that I can see."
+  if [ "$all" -eq 0 ]; then
+    [ -z "$report" ] || printf 'end\t%s\tpartial\t0\n' "$code" >>"$report"
+    cannot "$name did not make a connection that I can see." "Command exit code $code."
+  fi
   printf '\n%s made %s connection%s:\n\n' "$name" "$all" "$([ "$all" = 1 ] || echo s)"
   while read -r times answer rest; do
     printf '  '; word "$answer"; [ "$answer" != BAD ] || printf ' '
     printf '%s\n' "$rest" | awk -F '\t' -v n="$times" '{ printf "  %-15s %-28s %s%s\n", $1, $2, $3, (n > 1 ? ", " n " times" : "") }'
   done <"$d/table"
   echo
-  [ "$old" = 0 ] || bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
-  [ -z "$stopped" ] || cannot "you stopped the command, so I may not have seen everything."
-  [ "$code" = 0 ] || cannot "$name ended with code $code, so I may not have seen everything."
-  # On a computer that is too busy, we look too late or not at all. Do not use an old count then.
-  [ "$turn" -ge $((first + 2)) ] && [ "$slow" -lt 6 ] || cannot "this computer is too busy, so I may not have seen everything." "Try it again later."
-  [ "$running" = 0 ] || cannot "$name ended, but a program that it started still runs, so I may not have seen everything."
-  [ ! -e "$d/blind" ] || cannot "$name started a program that hides its connections from me." "A program does that if it runs as another user, for example with sudo."
-  [ "$unknown" = 0 ] || cannot "I could not check $unknown of $all connections."
+  coverage=complete gap='' missing=''
+  if [ "$expected" ] && ! awk -F '\t' -v dest="$expected" 'tolower($2)==dest && $3!="STOP" {found=1} END {exit !found}' "$d/peers"; then
+    missing="expected $expected but I did not see a result for it."
+  fi
+  if [ "$stopped" ]; then gap="you stopped the command, so I may not have seen everything."
+  elif [ "$code" != 0 ]; then gap="$name ended with code $code, so I may not have seen everything."
+  elif [ "$turn" -lt $((first + 2)) ] || [ "$slow" -ge 6 ]; then gap="this computer is too busy, so I may not have seen everything. Try it again later."
+  elif [ "$running" != 0 ]; then gap="$name ended, but a program that it started still runs, so I may not have seen everything."
+  elif [ -e "$d/blind" ]; then gap="$name started a program that hides its connections from me. A program does that if it runs as another user, for example with sudo."
+  elif [ "$unknown" != 0 ]; then gap="I could not check $unknown of $all connections."
+  fi
+  [ -z "$gap$missing" ] || coverage=partial
+  if [ "$report" ]; then
+    sort "$d/peers" >"$d/sorted" || cannot "cannot sort the report."
+    awk -F '\t' -v total="$all" -v coverage="$coverage" '
+      function send() { if (n) printf "peer\t%s\t%s\t%s\t%s\t%d\t%s\n", prog, dest, state, group, n, side }
+      $0!=last { send(); n=0; last=$0; prog=$1; dest=tolower($2); state=$3; group=$4; side=$5 }
+      { n++ }
+      END { send(); if (coverage=="complete" && NR!=total) exit 1 }' "$d/sorted" >>"$report" || cannot "the report is incomplete."
+    printf 'end\t%s\t%s\t%s\n' "$code" "$coverage" "$all" >>"$report" || cannot "cannot finish the report."
+  fi
+  if [ "$missing" ]; then cannot "$missing" "$gap"; fi
+  if [ "$old" != 0 ]; then
+    [ -z "$gap" ] || printf 'Incomplete: %s\n' "$gap" | no_password
+    bad "$old of $all connections use$(s "$old") an old lock or none." "$later" "Fixes: $fixes"
+  fi
+  [ -z "$gap" ] || cannot "$gap"
   good "every connection that I saw uses the new lock." "I can miss a program that ignores the proxy, and a service such as Docker."
 }
 
@@ -1658,7 +1788,7 @@ main() {
   case $wait in ''|0*|*[!0-9]*|?????*) cannot "PEEK_WAIT must be a number of seconds, and less than 10000.";; esac
   for tool in awk od mkdir mkfifo; do command -v $tool >/dev/null 2>&1 || cannot "this computer has no $tool."; done
   has_perl=; if perl -MIO::Socket::IP -e 1 2>/dev/null; then has_perl=yes; fi
-  [ "$has_perl" ] || [ "${1:-}" = repo ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
+  [ "$has_perl" ] || [ "${1:-}" = repo ] || [ "${1:-}" = app ] || [ "${1:-}" = compare ] || command -v nc >/dev/null 2>&1 || cannot "this computer has no Perl and no nc, and I need one of them."
   # Choose the name first. Then a Control-C cannot leave a folder that we do not know.
   # The same Control-C can also arrive twice, and the second one must not stop the cleanup.
   tmp='' closing=''; trap clean_up EXIT; trap '[ "$closing" ] || { closing=yes; exit 2; }' HUP INT PIPE TERM
@@ -1666,8 +1796,28 @@ main() {
   mkdir -m 700 "$tmp" 2>/dev/null || { tmp=''; cannot "there is no temporary folder"; }
   image='' box='' gentle='' proxy='' platform='' csv='' lost='' start='' addresses='' reached='' family=any
   (: 3<&0) 2>/dev/null || exec </dev/null   # some build systems close our input
+  expected='' report=${PEEK_REPORT:-} system=- build=- app='' operation=''
+  unset PEEK_REPORT
+  if [ "${1:-}" = expect ]; then
+    shift
+    case ${1:-} in ''|*[!A-Za-z0-9_.:\[\]-]*) cannot "expect needs a host and optional port, without credentials.";; esac
+    address "$1" 443; destination; expected=$target; shift
+    if [ "${1:-}" = -- ]; then shift; set -- run "$@"; fi
+  fi
+  if [ "$expected$report" ] || [ "${1:-}" = app ]; then
+    operation=${1:-}
+    case $operation in
+      app) app=application;;
+      run|all) app=${2:-};;
+      image) [ $# -ge 3 ] || cannot "give an image and its command."; app=$3;;
+      *) cannot "use expect or PEEK_REPORT with run, all, app or image with a command.";;
+    esac
+    app=${app##*/}
+  fi
   [ $# -gt 0 ] || check_computer
   case $1 in
+    app) shift; check_app "$@";;
+    compare) [ $# -eq 3 ] || cannot "give me two report files."; compare_reports "$2" "$3";;
     run) shift; [ $# -gt 0 ] || cannot "give me a command to run."
       name=${1##*/}
       case $name in

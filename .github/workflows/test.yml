@@ -27,6 +27,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd
       - run: python3 -m unittest -v
+      - if: runner.os == 'Linux'
+        run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
       # Does "fix" read a Dockerfile as the real Docker does?
       - if: runner.os == 'Linux'
         run: python3 -m tests.dockerfiles
@@ -38,7 +40,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: shellcheck -s sh peek.sh mcp/*.sh tests/*.sh survey/*.sh
+      - run: shellcheck -s sh peek.sh release.sh upgrade.sh mcp/*.sh tests/*.sh survey/*.sh
 
   # Small systems without Python. Each one has another kind of nc, and only Debian has Perl and git.
   small:

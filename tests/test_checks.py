@@ -1953,6 +1953,11 @@ class Action(Case):
         self.assertEqual(self.act(all=run, list="my list.txt"), (0, [f"<all><sh><-c><{run}>", "<list><my list.txt>"]))
         self.assertEqual((self.dir / "summary").read_text().count("```"), 12, "each answer is on the summary page")
 
+    def test_action_requires_a_command_for_the_destination(self):
+        self.assertEqual(self.act(expect="app", run="client"), (0, ["<expect><app><run><sh><-c><client>"]))
+        self.assertEqual(self.act(expect="app", image="img"), (2, []))
+        self.assertEqual(self.act(report="out", run="client", all="client"), (2, []))
+
     def test_the_worst_answer_wins(self):
         for codes, worst in {"0 0 0": 0, "1 0 0": 1, "0 1 2": 2, "2 1 0": 2}.items():
             code, asked = self.act(codes, server="a b c", image="i", list="l")

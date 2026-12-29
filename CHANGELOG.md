@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.0
+
+- Use `expect` to check that your test reached the right service.
+- Set `PEEK_REPORT` to a new file, then use `compare` to see what changed between builds.
+- Give the GitHub Action a destination with `expect` and an output file with `report`.
+- Use `app` with the group from a trusted application test. See [the Go example](docs/reports.md).
+- A whole command can fail and have a BAD connection. The answer now shows both.
+- [Check a signed release](docs/upgrade.md) before replacing your copy.
+
 ## 0.4.0
 
 New checks:

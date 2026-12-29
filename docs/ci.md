@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: docker build -t my-app .
-      - uses: xmpuspus/peek-quantum@v0.4.0
+      - uses: xmpuspus/peek-quantum@v0.5.0
         with:
           image: my-app
           run: python -c "import requests; requests.get('https://example.com')"
@@ -26,7 +26,7 @@ Leave out `run` to check the tools in the image, such as `python3` or `curl`. Th
 With `all`, a command runs to its end, and you see the connections that it makes:
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.4.0
+      - uses: xmpuspus/peek-quantum@v0.5.0
         with:
           all: npm ci
 ```
@@ -35,7 +35,7 @@ With `all`, a command runs to its end, and you see the connections that it makes
 
 The answers are in the log, and on the summary page of the run.
 
-A tag such as `v0.4.0` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
+A tag such as `v0.5.0` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
 
 ## Any build system can run the file
 
@@ -106,7 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: xmpuspus/peek-quantum@v0.4.0
+      - uses: xmpuspus/peek-quantum@v0.5.0
         with:
           list: locks.txt
 ```
@@ -121,13 +121,17 @@ The script waits 10 seconds for each step. If your program needs longer to start
 PEEK_WAIT=60 sh peek.sh run ./slow-app --check
 ```
 
-## A new server in your build shows up as a new line
+## Check the same destination after each build
 
-Keep the table of `all` in your repo. After an update, make it again and compare. A new line shows that a package calls another server, or that a lock changed:
+Use [a report for each build](reports.md). You can compare groups and spot missing destinations without keeping the output of your command.
 
-```sh
-sh peek.sh all npm ci | sed -n '/made .* connection/,$p' > connections.txt
-git diff connections.txt
+```yaml
+      - uses: xmpuspus/peek-quantum@v0.5.0
+        with:
+          image: my-app
+          run: python app.py --test
+          expect: api.example.com
+          report: current.tsv
 ```
 
-An attacker who hides well can avoid this. It is a way to notice changes, and not a wall.
+Use a harmless test that connects to your own service. Use a new file for each run. Give the Action one command when using either option.

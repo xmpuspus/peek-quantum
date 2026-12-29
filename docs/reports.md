@@ -1,0 +1,59 @@
+# Did the same app reach the same service after an update?
+
+Use a harmless test. A program that ignores proxy settings can do its normal work. Do not put passwords in a command or a destination.
+
+## Test one destination
+
+```sh
+sh peek.sh expect api.example.com run python app.py
+sh peek.sh expect api.example.com:8443 all npm test
+```
+
+Give a host and optional port. The default port is 443. With `run`, Peek stops the program at its first message and shows that message to the server. It reports the group the server selects. If the program talks to another service first, Peek gives STOP. The shorter form `expect HOST -- COMMAND` means `expect HOST run COMMAND`.
+
+With `all`, the program runs to the end. A result for a different service cannot fill in for a missing one. If the expected service does not appear, the result is STOP. A BAD for another service stays visible. Peek can miss connections that avoid its proxy.
+
+An offline client check shows what the program offers. A server check shows what the server accepts from Peek. Neither proves that your application used the group. A check with the word `PEEK` in place of a host tests only the offer.
+
+## Compare two images
+
+Use already built images on the same platform. Give both the same command and target. This example keeps going after BAD so you can see an improvement. A STOP ends the job.
+
+```sh
+set -e
+work=$(mktemp -d)
+cd "$work"
+PEEK_REPORT=before.tsv sh "$PEEK_SCRIPT" expect api.example.com image app:before python app.py || test "$?" = 1
+PEEK_REPORT=after.tsv sh "$PEEK_SCRIPT" expect api.example.com image app:after python app.py || test "$?" = 1
+sh "$PEEK_SCRIPT" compare before.tsv after.tsv
+```
+
+Set `PEEK_SCRIPT` to the full path of `peek.sh`. Peek records the local image ID and platform. Check that your image includes the test program. Use only images you trust. A change on the server can also affect the result.
+
+With two local files, you can try a comparison offline. These numbers stand in for values from an app test.
+
+```sh
+PEEK_REPORT=old.tsv sh peek.sh app api.example.com 001d || test "$?" = 1
+PEEK_REPORT=new.tsv sh peek.sh app api.example.com 11ec
+sh peek.sh compare old.tsv new.tsv
+```
+
+An improvement means an earlier BAD went away for the same program and destination. A regression means a BAD appeared there. An added destination gets its own row. A missing row, a partial run or a different test scope gives STOP. A remaining BAD fails the check even when it did not change. The comparison ignores retry counts.
+
+## Read a result from Go
+
+The [Go example](../example/go/report.go) takes an HTTPS response from your own test. It reads the group after a fresh handshake with certificate checks. It passes the final host, port and group to Peek. The [local test](../example/go/report_test.go) uses a loopback server. Run it with Go 1.26 in `example/go`.
+
+```sh
+go test -v
+```
+
+Keep the four hex digits of the group, including any leading zeros. Do not pass a cipher suite. Peek trusts the app to supply the right information. It does not compare an app report with a proxy report.
+
+## Keep reports private
+
+Set `PEEK_REPORT` to a new file in a private folder. Peek does not replace a report. Only promote a complete result after you review it. A command log can contain secrets. Peek keeps it separate from the report. Program names and hosts can also be sensitive.
+
+Each row uses tabs. The first row holds `peek-v1`, the check, the expected destination, the platform and the image ID. A dash means the field does not apply.
+
+Each `peer` row holds the program, destination with port, answer, group, count and side to change when known. The `end` row holds the child exit code for `all`, the coverage status and the total count. The other checks use a dash for the code. Only compare trusted files with a complete end row. An interruption can leave a partial file.

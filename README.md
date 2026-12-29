@@ -13,6 +13,21 @@ sh peek.sh github.com gitlab.com api.openai.com login.microsoftonline.com
 
 In technical words, it shows which TLS and SSH connections use post-quantum key exchange (ML-KEM). You can [read the file](peek.sh) before you run it.
 
+## Does your application use the same lock as OpenSSL?
+
+In 7 of 38 images with both tools, OpenSSL and the main language tool gave different answers in [our survey](survey/images.csv). For example, in the Java 21 image OpenSSL offered the new lock and Java did not. Test the app that makes the request.
+
+```sh
+PEEK_REPORT=before.tsv sh peek.sh expect api.example.com run python app.py
+# After the update, run the same harmless test again.
+PEEK_REPORT=after.tsv sh peek.sh expect api.example.com run python app.py
+sh peek.sh compare before.tsv after.tsv
+```
+
+Use your own host and test. If the first connection goes to a different service, you get STOP. A program can ignore proxy settings and run normally. Use a test without private data or side effects.
+
+[Compare two builds, check a whole command or use a result from Go](docs/reports.md). [Check a signed upgrade](docs/upgrade.md) with a key you already trust.
+
 ## A recording of today can wait for a bigger computer
 
 When your computer connects to a server, both sides first agree on a secret key. The older ways to do this are safe against the computers of today. A large quantum computer could undo them. As far as the public knows, such a computer does not exist yet.
@@ -138,7 +153,7 @@ We tried it. With that copy, the old key also opened passwords that we changed l
 
 A GOOD is about the commits in this copy of the repo. An old version can still be in another branch, or on the computer of somebody else.
 
-## One file has nine checks
+## Pick a check
 
 | You want to check | Command |
 |---|---|
@@ -202,7 +217,7 @@ sh peek.sh run ./my-app --url https://PEEK/
 An update of a base image can bring the old lock back, and your app does not notice it. This job does:
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.4.0
+- uses: xmpuspus/peek-quantum@v0.5.0
   with:
     image: my-app:latest
     run: python -c "import requests; requests.get('https://example.com')"
