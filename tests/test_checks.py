@@ -789,7 +789,7 @@ with socket.create_connection((host, int(port)), 15) as second:
                 closed.bind(("127.0.0.1", 0))
                 gone = f"127.0.0.1:{closed.getsockname()[1]}"
                 done = self.peek("all", python, client, new, self.dir / "first", gone)
-            self.check("STOP", done, "HTTP/1.1 502", "did not connect", "I could not check 1 of 2")
+            self.check("STOP", done, "HTTP/1.1 502 Bad Gateway", "did not connect", "STOP: I could not check 1 of 2 connections.")
             self.assertRegex(done.stdout, rf"\n  GOOD  \S+ +{re.escape(new)} +X25519MLKEM768\n")
             self.check("STOP", self.peek("all", "true"), "did not make a connection that I can see")
             for setting in "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy":
