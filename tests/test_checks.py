@@ -16,7 +16,23 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from tests.helpers import NEW, OLD, PEEK, REFUSED, ROOT, SHELLS, Case, extension, groups_in, hello, picks, read_hello, reply, serve
+from tests.helpers import (
+    NEW,
+    OLD,
+    PEEK,
+    REFUSED,
+    ROOT,
+    SHELLS,
+    Case,
+    extension,
+    groups_in,
+    hello,
+    picks,
+    read_hello,
+    reply,
+    run_steps,
+    serve,
+)
 from tests.test_messages import packet
 
 
@@ -1656,25 +1672,21 @@ class Everywhere(Case):
         self.check("STOP", self.peek("--url=https://a.invalid/app?pwd=Hunter2"), 'I do not know "--url".')
 
     def test_nothing_starts_during_the_cleanup(self):
-        script = PEEK.read_text().removesuffix('main "$@"\n')
         steps = "mkdir -p t/x; [ $1 = no ] || : >t/over; keep t/x/program touch ran; cat t/x/program.end"
         for over, code in ("no", "0"), ("yes", "1"):
-            done = subprocess.run(["sh", "-c", script + steps, "sh", over], cwd=self.dir, capture_output=True, text=True, check=False)
+            done = run_steps(self.dir, steps, over)
             self.assertEqual((done.stdout.strip(), (self.dir / "ran").exists()), (code, over == "no"))
             (self.dir / "ran").unlink(missing_ok=True)
 
     def test_two_listeners_never_share_a_port(self):
-        script = PEEK.read_text().removesuffix('main "$@"\n')
         # This od always gives the same number first, and then others.
         steps = """has_perl=; tmp=$PWD/t; mkdir -p t; echo 0 >n
         od() { n=$(($(cat n) + 1)); echo $n >n; echo $((n / 3)); }; keep() { :; }
         await t/a t/one; await t/b t/two; wait; ls t | grep port"""
-        done = subprocess.run(["sh", "-c", script + steps], cwd=self.dir, capture_output=True, text=True, check=False)
+        done = run_steps(self.dir, steps)
         self.assertEqual(done.stdout.split(), ["port-20000", "port-20001"])
         # It gives up when our folder is gone, for example after Control-C.
-        done = subprocess.run(
-            ["sh", "-c", script + "tmp=/nowhere; await x y || echo gave up"], capture_output=True, text=True, timeout=20, check=False
-        )
+        done = run_steps(self.dir, "tmp=/nowhere; await x y || echo gave up", timeout=20)
         self.assertEqual(done.stdout, "gave up\n")
 
     @unittest.skipUnless(shutil.which("perl"), "needs Perl")
@@ -1714,13 +1726,10 @@ class Everywhere(Case):
 
     def test_no_helper_waits_for_ever(self):
         # Nobody opens the other end of this pipe.
-        script = PEEK.read_text().removesuffix('main "$@"\n')
         steps = """tmp=$PWD/t; mkdir -p t/x; mkfifo t/x/in; [ $1 = early ] || : >t/over
         { helper t/x/a || exit; echo waits; exec 3>t/x/in; } & sleep 1; clean_up; wait; ls t 2>/dev/null; echo over"""
         for when, want in ("early", "waits\nover\n"), ("late", "over\n"):
-            done = subprocess.run(
-                ["sh", "-c", script + steps, "sh", when], cwd=self.dir, capture_output=True, text=True, timeout=20, check=False
-            )
+            done = run_steps(self.dir, steps, when, timeout=20)
             self.assertEqual(done.stdout, want, done.stderr)
 
     def test_stop_with_control_c(self):

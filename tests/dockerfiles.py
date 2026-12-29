@@ -15,10 +15,10 @@ import subprocess
 import sys
 import tempfile
 
-from tests.helpers import PEEK
+from tests.helpers import run_steps
 
 # The script without its last line, and with a made-up answer for each image: "trixie" is new, and all others are old.
-SCRIPT = PEEK.read_text().removesuffix('main "$@"\n') + (
+STEPS = (
     "export LC_ALL=C; old_tools_in() { case $1 in *trixie) ;; *) printf 'git ';; esac; }; all_tools() { echo 'git '; }; "
     "tmp=$PWD/tmp; mkdir tmp; images_in Dockerfile; echo ----; check_fix Dockerfile"
 )
@@ -78,7 +78,7 @@ def compare(seed):
         real = docker_sees(folder)
         if real is None:
             return None
-        done = subprocess.run(["sh", "-c", SCRIPT], cwd=folder, capture_output=True, text=True, check=False, timeout=60)
+        done = run_steps(folder, STEPS, timeout=60)
         if "STOP: I cannot read" in done.stdout:  # this is right only if the last step goes on after its last line
             return "" if re.search(r"[^\\]\\[ \t]*\r?\n(\s*(#.*)?\n)*$", text) else f"{seed}: the script does not read this file\n{text!r}"
         ours = {line.split()[0] for line in done.stdout.split("----")[0].splitlines()}

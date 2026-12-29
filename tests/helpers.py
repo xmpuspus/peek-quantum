@@ -165,6 +165,13 @@ def picks(*wanted, log=None):
     return answer
 
 
+def run_steps(folder, steps, *words, timeout=None):
+    """The whole script exceeds Linux's limit for one sh -c argument."""
+    script = pathlib.Path(folder, "steps.sh")
+    script.write_text(PEEK.read_text().removesuffix('main "$@"\n') + steps)
+    return subprocess.run(["sh", script, *words], cwd=folder, capture_output=True, text=True, check=False, timeout=timeout)
+
+
 class Case(unittest.TestCase):
     talkers = ("perl", "nc")
 
@@ -192,8 +199,7 @@ class Case(unittest.TestCase):
 
     def inside(self, steps, *words):
         """Run steps with the functions of the script, and not the whole script."""
-        script = PEEK.read_text().removesuffix('main "$@"\n') + "export LC_ALL=C; "
-        return subprocess.run(["sh", "-c", script + steps, "sh", *words], cwd=self.dir, capture_output=True, text=True, check=False).stdout
+        return run_steps(self.dir, "export LC_ALL=C; " + steps, *words).stdout
 
     def peek(self, *args, shell="sh", path=None, wait=2, stdin=None, script=PEEK, **env):
         clean = {k: v for k, v in os.environ.items() if "proxy" not in k.lower() and k not in ("JAVA_TOOL_OPTIONS", "DOCKER_HOST")}
