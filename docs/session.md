@@ -30,7 +30,7 @@ Peek records BAD for X25519 and GOOD for the hybrid. A third run with missing ev
 
 ## Check evidence from your own test
 
-The policy tool needs Python 3.11 or later. Pass one JSON object from the trusted test on standard input. Use the expected DNS name and port from your test plan. Choose a public service alias. Use new file names in a private directory.
+The policy tool needs Python 3.10 or later. Pass one JSON object from the trusted test on standard input. Use the expected DNS name and port from your test plan. Choose a public service alias. Use new file names in a private directory.
 
 ```sh
 python3 session.py --expect api.example.com:443 --alias checkout \
@@ -54,7 +54,7 @@ The tool trusts the test that supplies these fields. It cannot authenticate a co
 
 Start with an approved record from your trusted job. Check the job identity and commit. Get the report and build digests from that record. Never take the expected values from the report itself.
 
-The optional reader uses Python 3.11 or later and `jsonschema` 4.18 or later from your trusted environment. The shell command and the report writer do not need this package.
+The optional reader uses Python 3.10 or later and `jsonschema` 4.18 or later from your trusted environment. The shell command and the report writer do not need this package.
 
 ```sh
 python3 baseline.py result.json --alias checkout \

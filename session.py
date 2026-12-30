@@ -6,7 +6,7 @@ import json
 import os
 import re
 import sys
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -63,7 +63,7 @@ def report(data, expected, alias, artifact):
         "tool_version": VERSION,
         "policy": "fresh-rfc10024-v1",
         "registry": TABLE["version"],
-        "observed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "observed_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "service": alias,
         "artifact_sha256": fingerprint(artifact),
         "source": "https-response" if complete else None,
