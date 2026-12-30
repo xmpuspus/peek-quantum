@@ -15,8 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def evidence(connection, response):
-    """Call on a fresh HTTPSConnection after getresponse(), before closing the socket."""
+def response_with_evidence(connection):
+    """Snapshot TLS before getresponse can close the socket. Only return evidence with the response."""
     sock = connection.sock
     if not isinstance(sock, ssl.SSLSocket):
         raise ValueError("missing TLS connection")
@@ -27,17 +27,19 @@ def evidence(connection, response):
         and sock.server_hostname == connection.host
         and bool(sock.get_verified_chain())
     )
-    return {
+    data = {
         "source": "https-response",
         "host": connection.host,
         "port": sock.getpeername()[1],
-        "status": response.status,
         "verified": checked,
         "resumed": sock.session_reused,
         "protocol": sock.version(),
         "group": sock.group(),
         "signature": sock.server_sigalg(),
     }
+    response = connection.getresponse()
+    data["status"] = response.status
+    return response, data
 
 
 class Local(http.server.BaseHTTPRequestHandler):
@@ -52,7 +54,7 @@ class Local(http.server.BaseHTTPRequestHandler):
         self.end_headers()
 
 
-def request(group, work):
+def request(group, work, handler=Local):
     # A disposable, local certificate. Neither machine-wide trust nor the network is needed.
     subprocess.run(
         [
@@ -85,7 +87,7 @@ def request(group, work):
     client = ssl.create_default_context(cafile=work / "localhost.pem")
     client.set_groups(group)
     # HTTPServer resolves its name during bind. Keep this fixture independent of DNS.
-    with socketserver.TCPServer(("127.0.0.1", 0), Local) as service:
+    with socketserver.TCPServer(("127.0.0.1", 0), handler) as service:
         service.timeout = 5
         host, port = service.server_address
         service.socket = server.wrap_socket(service.socket, server_side=True)
@@ -94,8 +96,7 @@ def request(group, work):
         connection = http.client.HTTPSConnection(host, port, context=client, timeout=5)
         try:
             connection.request("GET", "/")
-            response = connection.getresponse()
-            result = evidence(connection, response)
+            response, result = response_with_evidence(connection)
             response.read()
             return result, port
         finally:

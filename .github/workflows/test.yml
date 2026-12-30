@@ -109,6 +109,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          report: bookworm.tsv
           image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
           run: python -c "${{ env.CALL }}"
       - id: empty
@@ -117,7 +118,9 @@ jobs:
       - env:
           OLD: ${{ steps.old.outcome }}
           EMPTY: ${{ steps.empty.outcome }}
-        run: test "$OLD $EMPTY" = "failure failure"
+        run: |
+          test "$OLD $EMPTY" = "failure failure"
+          awk -F '\t' '$1=="peer" && $4=="BAD" {bad=1} END {exit !bad}' bookworm.tsv
 
   session:
     runs-on: ubuntu-latest
@@ -143,11 +146,15 @@ jobs:
       - name: Compare two builds and exercise the packaged policy
         run: |
           sh release.sh dist
-          sh release.sh repeat
+          git worktree add --detach "$RUNNER_TEMP/rebuild" HEAD
+          sh "$RUNNER_TEMP/rebuild/release.sh" repeat
           diff -r dist repeat
           mkdir installed
           tar -xf dist/*.tar -C installed
           python3 installed/peek-quantum-*/session.py --help
+          docker run --rm --network none -v "$PWD/installed:/pkg:ro" -w /pkg \
+            python:3.15-trixie@sha256:75ff2c421ef26d5a83ea3bfa5296d8fb66942745325809744f930547dc74067d \
+            sh -ec 'python3 peek-quantum-*/example/https_test.py X25519MLKEM768 --report /tmp/result.json'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: distribution

@@ -15,6 +15,22 @@ from tests.helpers import ROOT
 
 class LocalHTTPS(unittest.TestCase):
     @unittest.skipUnless(hasattr(ssl.SSLSocket, "group") or os.getenv("PEEK_NEED_SESSION"), "needs Python 3.15")
+    def test_closed_connection(self):
+        from example.https_test import Local, request
+
+        class Close(Local):
+            def do_GET(self):
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data, port = request("X25519MLKEM768", Path(tmp), Close)
+        self.assertEqual((data["status"], data["port"], data["verified"]), (503, port, True))
+        self.assertEqual(data["group"].lower(), "x25519mlkem768")
+
+    @unittest.skipUnless(hasattr(ssl.SSLSocket, "group") or os.getenv("PEEK_NEED_SESSION"), "needs Python 3.15")
     def test_no_reverse_lookup(self):
         from example.https_test import request
 

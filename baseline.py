@@ -22,6 +22,8 @@ def main():
     except ImportError:
         parser.error("the optional baseline check needs jsonschema 4.18 or later")
     try:
+        if not args.report.is_file():
+            parser.error("use a regular report file")
         with args.report.open("rb") as stream:
             raw = stream.read(16385)
         if len(raw) > 16384 or hashlib.sha256(raw).hexdigest() != args.report_sha256:
@@ -29,8 +31,8 @@ def main():
         schema = json.loads((ROOT / "policy/report.schema.json").read_text())
         row = json.loads(raw, object_pairs_hook=unique_fields)
         jsonschema.Draft202012Validator(schema, format_checker=jsonschema.FormatChecker()).validate(row)
-        if datetime.fromisoformat(row["observed_at"]).tzinfo is None:
-            parser.error("missing observation time zone")
+        stamp = row["observed_at"]
+        datetime.fromisoformat(stamp)
         if row["service"] != args.alias or row["artifact_sha256"] != args.artifact_sha256:
             parser.error("service or artifact differs from the approved build")
     except (ValueError, RecursionError, OSError, jsonschema.exceptions.ValidationError):

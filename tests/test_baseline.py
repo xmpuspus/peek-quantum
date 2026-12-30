@@ -45,6 +45,8 @@ class Reader(unittest.TestCase):
                 if code == 0:
                     for field in ("group", "policy", "registry", "class", "reason"):
                         self.assertEqual(read({**data, field: "unknown"}), 2)
+                    for stamp in ("2026-12-30 04:00:00+00:00", "2026-02-30T04:00:00+00:00"):
+                        self.assertEqual(read({**data, "observed_at": stamp}), 2)
                     self.assertEqual(read(data, alias="another"), 2)
                     self.assertEqual(read(data, digest="a" * 64), 2)
                     self.assertEqual(read(data, artifact="b" * 64), 2)

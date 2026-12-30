@@ -13,7 +13,10 @@ class Upgrade(Case):
     def test_stage(self):
         if not (ROOT / ".git").exists():
             self.skipTest("needs a git checkout")
-        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", "peek.sh", "mcp", "LICENSE"], cwd=ROOT, check=False).returncode:
+        from distribution import FILES
+
+        inputs = ["mcp", "policy", "release.sh", "distribution.py", *FILES]
+        if subprocess.run(["git", "diff", "--quiet", "HEAD", "--", *inputs], cwd=ROOT, check=False).returncode:
             self.skipTest("release assets differ from HEAD")
         draft = self.dir / "draft"
         subprocess.run(["sh", ROOT / "release.sh", draft], cwd=ROOT, check=True, capture_output=True)
@@ -25,8 +28,6 @@ class Upgrade(Case):
             if item != inventory:
                 self.assertEqual(rows[item.name], hashlib.sha256(item.read_bytes()).hexdigest())
         with tarfile.open(toolkit) as archive:
-            from distribution import FILES
-
             self.assertEqual(archive.getnames(), [f"{toolkit.stem}/{p}" for p in FILES])
             for member in archive:
                 self.assertTrue(member.isfile())

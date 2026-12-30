@@ -1,6 +1,7 @@
 """Policy decisions need trusted application evidence. These examples use no network."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -82,8 +83,34 @@ class Session(unittest.TestCase):
         ):
             with self.subTest(change=change):
                 self.assertEqual(self.run_policy({**REQUEST, **change})["result"], "STOP")
-        for bad in ({}, '{"verified":false,' + json.dumps(REQUEST)[1:], "x" * 16385, "not JSON"):
+        for bad in ({}, '{"verified":false,' + json.dumps(REQUEST)[1:], json.dumps(REQUEST) + " " * 16385, "not JSON"):
             self.assertEqual(self.run_policy(bad)["result"], "STOP")
+
+    def test_missing_inputs_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "artifact"
+            path = Path(tmp) / "result.json"
+            cmd = [
+                sys.executable,
+                ROOT / "session.py",
+                "--expect",
+                "billing.internal:443",
+                "--alias",
+                "checkout",
+                "--artifact",
+                build,
+                "--report",
+                path,
+            ]
+            os.mkfifo(build)
+            done = subprocess.run(cmd, input=json.dumps(REQUEST), text=True, capture_output=True, timeout=5, check=False)
+            self.assertEqual(done.returncode, 2)
+            self.assertFalse(path.exists())
+            build.unlink()
+            build.write_bytes(b"test")
+            done = subprocess.run(["sh", "-c", 'exec "$@" 0<&-', "sh", *cmd], capture_output=True, timeout=5, check=False)
+            self.assertEqual(done.returncode, 2)
+            self.assertEqual(json.loads(path.read_text())["result"], "STOP")
 
     def test_no_overwrite(self):
         with tempfile.TemporaryDirectory() as tmp:

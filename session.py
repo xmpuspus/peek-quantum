@@ -18,6 +18,8 @@ BY_NAME.update(TABLE["aliases"])
 
 
 def fingerprint(path):
+    if not path.is_file():
+        raise OSError("expected a regular build file")
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(65536), b""):
@@ -133,9 +135,9 @@ def main():
     if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,47}", args.alias):
         parser.error("use a short public alias")
     try:
-        raw = sys.stdin.buffer.read(16385)
+        raw = sys.stdin.buffer.read(16385) if sys.stdin is not None else b""
         data = json.loads(raw, object_pairs_hook=unique_fields) if len(raw) <= 16384 else None
-    except (ValueError, RecursionError):
+    except (ValueError, RecursionError, OSError):
         data = None
     os.umask(0o077)
     try:

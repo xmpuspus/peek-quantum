@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import sys
 import tarfile
 from pathlib import Path
@@ -22,8 +23,15 @@ FILES = (
 )
 
 
+def release_version():
+    match = re.search(r"^# Version ([0-9]+\.[0-9]+\.[0-9]+),", (ROOT / "peek.sh").read_text(), re.MULTILINE)
+    if not match or any(json.loads((ROOT / file).read_text())["version"] != match[1] for file in ("mcp/manifest.json", "mcp/server.json")):
+        raise SystemExit("Match the versions in peek.sh, mcp/manifest.json and mcp/server.json before building.")
+    return match[1]
+
+
 def build(dest):
-    version = json.loads((ROOT / "mcp/manifest.json").read_text())["version"]
+    version = release_version()
     name = f"peek-quantum-{version}"
     if (dest / "peek.sh").read_bytes() != (ROOT / "peek.sh").read_bytes():
         raise ValueError("Run release.sh on this checkout first")
@@ -54,4 +62,7 @@ def build(dest):
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]))
+    if sys.argv[1] == "--version":
+        print(release_version())
+    else:
+        build(Path(sys.argv[1]))

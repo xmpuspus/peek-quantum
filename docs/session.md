@@ -14,14 +14,17 @@ python3.15 example/https_test.py X25519MLKEM768 --report "$work/new.json" --cbom
 cat "$work/new.json"
 ```
 
-A [Python HTTPSConnection](https://docs.python.org/3.15/library/ssl.html#ssl.SSLSocket.group) can supply the same evidence from your test. Call `evidence(connection, response)` in `example/https_test.py` after the final response headers arrive. Use a new client with server certificate and hostname checks. Keep the socket open for this call. The example hashes its own test file. In production, pass the actual build you tested.
+A [Python HTTPSConnection](https://docs.python.org/3.15/library/ssl.html#ssl.SSLSocket.group) can supply the same evidence from your test. After sending the request, call `response, data = response_with_evidence(connection)` from `example/https_test.py`. It reads TLS details before `getresponse()` can close the socket. It returns them only with an HTTP response. Use a new client with server certificate and hostname checks.
+
+The example hashes its own test file. In production, pass the actual build you tested.
 
 ## Try a signed upgrade with Paste
 
 Use a trusted [Paste](https://github.com/xmpuspus/paste-quantum) checkout or unpacked release. The rehearsal also needs Minisign 2, Python 3.15 and OpenSSL 3.5 or later.
 
 ```sh
-python3.15 example/signed_demo.py ../paste-quantum saved-reports
+mkdir -p tmp
+python3.15 example/signed_demo.py ../paste-quantum tmp/saved-reports
 ```
 
 The rehearsal creates a disposable key. It signs two versions of a small Python client that use the same trusted HTTPS helper. Paste checks each program before installation. The demo prints its SHA-256 digest.
