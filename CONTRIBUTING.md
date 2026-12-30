@@ -25,13 +25,18 @@ Then run `sh peek.sh` on a computer that has the tool, and put the answer into y
 
 Include the command, its output and your system. If available, include what `openssl s_client -connect HOST:443` prints after `Negotiated TLS1.3 group`.
 
+## Update the group table
+
+Check the sources in `policy/groups.json`. Change the names, classes, aliases and review date there. Run `python3 policy/generate.py`. Review the display names in the shell, the report schema and the [group guide](docs/groups.md). A change to the accepted groups also needs a new policy version and tests.
+
 ## Make a release
 
 1. Update the version in `peek.sh`, `upgrade.sh`, `CHANGELOG.md`, `mcp/` and `skills/`. Update the release URLs, upgrade examples and `peek-quantum@v` references in the guides.
-2. From a clean checkout of the merge commit, run `sh release.sh /path/to/new-folder`.
-3. Check the two files in that private folder. Sign the versioned list with the release key.
-4. Make a draft for that commit. Include `peek.sh`, `peek-quantum.mcpb`, the list and its `.minisig2` signature.
-5. Download the draft into another private folder. Check it with the pinned public key before publication.
+2. Wait for the test workflow on the merge commit, including macOS, database, session and build checks. Download the `distribution` artifact from that run.
+3. From a clean checkout of the same commit, run `sh release.sh /path/to/new-folder`. Compare all five files byte for byte. Use the [build check](docs/upgrade.md) for each file with that source commit.
+4. Sign the versioned list separately. It covers `peek.sh` and `peek-quantum.mcpb`. The build record also covers the toolkit tar, inventory and unsigned list.
+5. Make a draft with `gh release create "$tag" --target "$commit" --draft`. Upload the five files and the list's `.minisig2` signature.
+6. Download the six draft files into another private folder. Check names, bytes, target commit and the pinned key. Repeat the [Paste upgrade tests](https://github.com/xmpuspus/paste-quantum/blob/main/docs/distribution.md) with the new draft and two prior releases. Stop if a check fails.
 
 ```sh
 # In the first folder
@@ -41,11 +46,11 @@ list=peek-quantum-$version.sha256
 sh "$PASTE/sums.sh" "$PEEK_KEY" "$list" "$list" peek.sh peek-quantum.mcpb
 ```
 
-Use a version such as `0.5.2` and tag `v0.5.2`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
+Use a version such as `0.6.0` and tag `v0.6.0`. Give users the public key through an independent channel. See [the upgrade guide](docs/upgrade.md).
 
 GitHub locks a release, so you cannot add a file later.
 
-After that, a job puts the new version into the MCP registry.
+After publication, repeat the checks and confirm each release asset with GitHub CLI. The registry job compares the script and bundle with a fresh build. Compare the registry's `fileSha256` with the public bundle.
 
 ## Run the tests
 

@@ -45,9 +45,9 @@ says() { # WANT(WORD LOCK) WHAT KIND HOST:PORT
 # shellcheck disable=SC2016
 with_tls='cd /var/lib/postgresql && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout lab.key -out lab.crt -days 2 -subj /CN=db.test 2>/dev/null &&
   chown postgres lab.key lab.crt && chmod 600 lab.key && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=$PWD/lab.crt -c ssl_key_file=$PWD/lab.key "$@"'
-start plain 5432 -e POSTGRES_PASSWORD=made-up postgres:16
-start old 5432 -e POSTGRES_PASSWORD=made-up --entrypoint sh postgres:16 -c "$with_tls" sh
-start new 5432 -e POSTGRES_PASSWORD=made-up --entrypoint sh postgres:18 -c "$with_tls" sh
+start plain 5432 -e POSTGRES_PASSWORD=made-up postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+start old 5432 -e POSTGRES_PASSWORD=made-up --entrypoint sh postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 -c "$with_tls" sh
+start new 5432 -e POSTGRES_PASSWORD=made-up --entrypoint sh postgres:18@sha256:6ffe8a1f493d046f17c6ba72238347d9b9c63bf90d1dd385ecee394942eaf8bc -c "$with_tls" sh
 for name in plain old new; do ready $name 'init process complete'; done
 says "BAD open" "PostgreSQL 16 as it comes" postgres "$(at plain 5432)"
 says "BAD P-256" "PostgreSQL 16 with a certificate" postgres "$(at old 5432)"
@@ -58,10 +58,10 @@ docker exec -u postgres "$box-new" psql -qAt -c "alter system set ssl_groups = '
 says "GOOD X25519MLKEM768" "PostgreSQL 18 with the line that peek.sh shows" postgres "$(at new 5432)"
 clean
 
-start old 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:8.4
-start plain 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:8.4 --tls-version=
-start new 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:26.7
-start maria 3306 -e MARIADB_ROOT_PASSWORD=made-up mariadb:11.8
+start old 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+start plain 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:8.4@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea --tls-version=
+start new 3306 -e MYSQL_ROOT_PASSWORD=made-up mysql:26.7@sha256:625f74ddf93652d9d0f8d4ea7d741b9189554a5e96d27bb770abd0902d89c6e3
+start maria 3306 -e MARIADB_ROOT_PASSWORD=made-up mariadb:11.8@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
 for name in old plain new maria; do ready $name 'port: 3306'; done
 says "BAD P-256" "MySQL 8.4 as it comes" mysql "$(at old 3306)"
 says "BAD open" "MySQL 8.4 with TLS off" mysql "$(at plain 3306)"
@@ -69,7 +69,7 @@ says "GOOD X25519MLKEM768" "MySQL 26.7 as it comes" mysql "$(at new 3306)"
 says "BAD X25519" "MariaDB 11.8 as it comes, with OpenSSL 3.0" mysql "$(at maria 3306)"
 clean
 
-start mail 25 -p 127.0.0.1::143 alpine:3 sleep 600
+start mail 25 -p 127.0.0.1::143 alpine:3@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e sleep 600
 box() { docker exec "$box-mail" sh -c "$1"; }
 box 'apk add -q postfix dovecot openssl >/dev/null 2>&1
   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout /etc/lab.key -out /etc/lab.crt -days 2 -subj /CN=mail.test 2>/dev/null

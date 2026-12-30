@@ -11,13 +11,26 @@ Peek returns GOOD (exit 0), BAD (exit 1) or STOP (exit 2). Report the result for
 
 ## Download Peek in a temporary directory
 
-Use an existing file only when the user specifies it. Otherwise download the release in a new directory.
+Use an existing file only when the user specifies it. Otherwise use a trusted, signed-in GitHub CLI and download the release in a new directory.
 
 ```sh
-cd "$(mktemp -d)" && curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.2/peek.sh && pwd
+(
+  set -u
+  work=$(mktemp -d) || exit 1
+  unset CDPATH
+  cd "$work" || exit 1
+  repo=xmpuspus/peek-quantum
+  curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.6.0/peek.sh || exit 1
+  gh release verify-asset v0.6.0 peek.sh --repo "$repo" || exit 1
+  commit=$(gh api "repos/$repo/commits/v0.6.0" --jq .sha) || exit 1
+  test "${#commit}" = 40 || exit 1
+  gh attestation verify peek.sh --repo "$repo" --source-digest "$commit" --source-ref refs/heads/main \
+    --limit 1000 --signer-workflow "$repo/.github/workflows/test.yml" || exit 1
+  pwd
+)
 ```
 
-Run the check from the project directory. Replace `peek.sh` in the examples with the absolute path to the file.
+Stop if the download or either check fails. Use the printed directory only on exit 0. Run the check from the project directory. Replace `peek.sh` in the examples with the absolute path to the file.
 
 ## Select a check
 

@@ -1,9 +1,20 @@
 #!/bin/sh
-# Make the file that Claude Desktop opens. It is a zip of four files.
-#   sh mcp/pack.sh [FILE.mcpb]
-here=$(cd "$(dirname "$0")/.." && pwd) || exit
+# Build a repeatable zip with Python 3. The installed bundle only needs Perl and sh.
+set -eu
 file=${1:-peek-quantum.mcpb}
 case $file in *.mcpb) ;; *) echo "The name of the file must end with .mcpb" >&2; exit 2;; esac
-case $file in /*) ;; *) file=$PWD/$file;; esac
-rm -f "$file"
-cd "$here" && zip -q -X -j "$file" peek.sh LICENSE mcp/server.pl mcp/manifest.json && echo "$file"
+python3 - "$(dirname "$0")/.." "$file" <<'PY'
+import pathlib
+import sys
+import zipfile
+
+root = pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(sys.argv[2], "x") as archive:
+    for name in ("peek.sh", "LICENSE", "mcp/server.pl", "mcp/manifest.json"):
+        source = root / name
+        member = zipfile.ZipInfo(source.name, (1980, 1, 1, 0, 0, 0))
+        member.create_system = 3
+        member.external_attr = 0o100644 << 16
+        archive.writestr(member, source.read_bytes(), compress_type=zipfile.ZIP_STORED)
+PY
+echo "$file"

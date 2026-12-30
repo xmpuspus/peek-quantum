@@ -22,6 +22,10 @@ sh tests/small.sh
 
 | File | Coverage |
 |---|---|
+| `test_baseline.py` | Checks the report schema, digest and expected service and build. The Linux job requires the optional reader. |
+| `test_session.py` | Checks private reports, policy decisions, incomplete input and the optional inventory. |
+| `test_local_https.py` | Uses a local HTTPS service. The session job requires both groups in Python 3.15. Other runners can skip this case. |
+| `test_packaging.py` and `test_upgrade.py` | Check the download instructions, bundle bytes, archive files and interrupted updates. The staging test needs a clean Git checkout. |
 | `test_reports.py` | The destination must match. The comparison ignores retries and stops for an incomplete run. |
 | `test_messages.py` | Checks valid messages, group IDs in the wrong field, truncated messages and incorrect lengths. Compares 1,200 malformed messages with a separate Python parser. |
 | `test_checks.py` | Checks results, side attribution and exit codes in available shells with Perl and `nc`. Checks cleanup after Control-C. A connection that bypasses `all` cannot give GOOD. |

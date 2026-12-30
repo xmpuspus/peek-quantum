@@ -11,9 +11,9 @@ jobs:
   locks:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: docker build -t my-app .
-      - uses: xmpuspus/peek-quantum@v0.5.2
+      - uses: xmpuspus/peek-quantum@fb887c405193d5d001d9d8f7fbb6a518a4463cbf # v0.5.2
         with:
           image: my-app
           run: python -c "import requests; requests.get('https://example.com')"
@@ -26,7 +26,7 @@ Leave out `run` to check the tools in the image, such as `python3` or `curl`. Th
 Use `all` to run the command to completion and see the connections it made.
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.5.2
+      - uses: xmpuspus/peek-quantum@v0.6.0
         with:
           all: npm ci
 ```
@@ -35,7 +35,7 @@ Use `all` to run the command to completion and see the connections it made.
 
 The answers are in the log, and on the summary page of the run.
 
-A tag such as `v0.5.2` can move in most projects. In this one, GitHub locks it. For the strongest protection, use the full commit in its place.
+A tag such as `v0.6.0` can move in most projects. In this one, GitHub locks it. For a fixed source revision, use a full commit. For example, `xmpuspus/peek-quantum@fb887c405193d5d001d9d8f7fbb6a518a4463cbf` selects the earlier 0.5.2 release.
 
 ## Any build system can run the file
 
@@ -86,7 +86,7 @@ For a spreadsheet, use `csv` in place of `list`. The CSV has one row per check w
 sh peek.sh csv locks.txt > locks.csv
 ```
 
-- A line with `until` stays in the table as BAD. It fails the build only after that day.
+- Record an owner and reason in your change log for each exception. A line with `until` stays in the table as BAD. It fails the build only after that day.
 - `until` applies to BAD. A STOP still fails the build.
 - A list does not start your commands. Use `run` or `all` for them.
 - Do not write passwords into the list. If an address has one, the table does not show it.
@@ -105,8 +105,8 @@ jobs:
   servers:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: xmpuspus/peek-quantum@v0.5.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: xmpuspus/peek-quantum@v0.6.0
         with:
           list: locks.txt
 ```
@@ -126,7 +126,7 @@ PEEK_WAIT=60 sh peek.sh run ./slow-app --check
 Use [a report for each build](reports.md). You can compare groups and spot missing destinations without keeping the output of your command.
 
 ```yaml
-      - uses: xmpuspus/peek-quantum@v0.5.2
+      - uses: xmpuspus/peek-quantum@v0.6.0
         with:
           image: my-app
           run: python app.py --test

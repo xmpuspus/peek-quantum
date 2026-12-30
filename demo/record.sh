@@ -1,11 +1,12 @@
 #!/bin/sh
+# The request demo also needs Python 3.15 and OpenSSL 3.5 or newer.
 # Records the terminal demos for the README. Needs vhs, ttyd, ffmpeg and gifsicle. "fix" also needs Docker, and "repo" needs sops and age.
 #   sh demo/record.sh           all of them
 #   sh demo/record.sh hero      one of them
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p tmp assets
-[ $# -gt 0 ] || set -- hero fix repo
+[ $# -gt 0 ] || set -- request hero fix repo
 for name in "$@"; do
   vhs "demo/$name.tape" >/dev/null
   ffmpeg -v error -y -i "tmp/$name.mp4" -vf "fps=12,split[a][b];[a]palettegen=max_colors=32[p];[b][p]paletteuse=dither=none" "tmp/$name.gif"

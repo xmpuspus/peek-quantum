@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 4 * * 2'
 
 permissions:
   contents: read
@@ -25,7 +27,9 @@ jobs:
           persist-credentials: false
       # Shells and versions of awk treat odd bytes in different ways, so more of them find more faults.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd
+        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd python3-jsonschema
+      - if: runner.os == 'Linux'
+        run: PEEK_NEED_READER=1 /usr/bin/python3 -B -m unittest -v tests.test_baseline
       - run: python3 -m unittest -v
       - if: runner.os == 'Linux'
         run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
@@ -50,17 +54,21 @@ jobs:
       matrix:
         include:
           - image: alpine
+            digest: sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
             get: "true"
           - image: debian:stable-slim
+            digest: sha256:09afc6087a444deec19abd798c3329eb75ced50e45e37455e4fe638ef4bc84db
             get: apt-get update -qq && apt-get install -qqy --no-install-recommends netcat-traditional git
           - image: ubuntu:latest
+            digest: sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
             get: apt-get update -qq && apt-get install -qqy netcat-openbsd && rm /usr/bin/perl
           - image: fedora
+            digest: sha256:a7d72ba2745b100a3351087472e5ee7b2450af7cf331e7673007e3817612839c
             get: dnf install -qy nmap-ncat
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
-      IMAGE: ${{ matrix.image }}
+      IMAGE: ${{ github.event_name == 'schedule' && matrix.image || format('{0}@{1}', matrix.image, matrix.digest) }}
       GET: ${{ matrix.get }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,16 +100,16 @@ jobs:
           persist-credentials: false
       - uses: ./
         with:
-          image: python:3.13-slim-trixie
+          image: python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
           run: python -c "${{ env.CALL }}"
       - uses: ./
         with:
-          image: python:3.13-slim-trixie
+          image: python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
       - id: old
         continue-on-error: true
         uses: ./
         with:
-          image: python:3.13-slim-bookworm
+          image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
           run: python -c "${{ env.CALL }}"
       - id: empty
         continue-on-error: true
@@ -110,3 +118,57 @@ jobs:
           OLD: ${{ steps.old.outcome }}
           EMPTY: ${{ steps.empty.outcome }}
         run: test "$OLD $EMPTY" = "failure failure"
+
+  session:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check a complete local HTTPS request without external networking
+        run: |
+          docker run --rm --network none -v "$PWD:/project:ro" -w /project -e PEEK_NEED_SESSION=1 \
+            python:3.15-trixie@sha256:75ff2c421ef26d5a83ea3bfa5296d8fb66942745325809744f930547dc74067d \
+            python3 -B -m unittest -v tests.test_local_https tests.test_session
+
+  package:
+    needs: [full, lint, small, action, databases, session]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare two builds and exercise the packaged policy
+        run: |
+          sh release.sh dist
+          sh release.sh repeat
+          diff -r dist repeat
+          mkdir installed
+          tar -xf dist/*.tar -C installed
+          python3 installed/peek-quantum-*/session.py --help
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: distribution
+          path: dist/
+          if-no-files-found: error
+
+  provenance:
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distribution
+          path: dist
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: 'dist/*'
+          create-storage-record: false

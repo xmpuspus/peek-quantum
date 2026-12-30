@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+- Check the script and desktop bundle before use. The release job now builds the same bytes from separate checkouts.
+- Use the optional application policy to check a fresh HTTPS request. Export a private JSON report or a CycloneDX inventory.
+- Existing shell commands and TSV reports still work.
+
 ## 0.5.2
 
 - The pip demo shows which Python 3.12 image offers post-quantum key exchange.

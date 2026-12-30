@@ -22,7 +22,7 @@
 # It says GOOD (exit 0), BAD (exit 1), or STOP when it could
 # not tell (exit 2). For a slow program, set PEEK_WAIT=60.
 # It needs sh, awk, od, and Perl or nc.
-# Version 0.5.2, MIT License
+# Version 0.6.0, MIT License
 # https://github.com/xmpuspus/peek-quantum
 
 # How it works: the first message of a connection is readable, and it lists the locks that a program offers.
@@ -88,11 +88,24 @@ hex() { od -An -v -tx1 "$@" | tr -d ' \n'; }
 # Every lock has a public number. The new ones all contain ML-KEM.
 lock_name() {
   case $1 in
-    11ec) echo X25519MLKEM768;; 11eb) echo SecP256r1MLKEM768;; 11ed) echo SecP384r1MLKEM1024;;
-    11e9) echo SecP256r1MLKEM512;; 11ea) echo MLKEM512X25519;; 11ee) echo curveSM2MLKEM768;; 11ef) echo MLKEM1024X448;; 11f0) echo SecP384r1MLKEM768;;
-    6399) echo "X25519Kyber768Draft00, an old draft";; 639a) echo "SecP256r1Kyber768Draft00, an old draft";;
-    0200) echo MLKEM512;; 0201) echo MLKEM768;; 0202) echo MLKEM1024;;
-    001d) echo X25519;; 001e) echo X448;; 0017) echo P-256;; 0018) echo P-384;; 0019) echo P-521;;
+    6399) echo "X25519Kyber768Draft00, an old draft";;
+    11ec) echo X25519MLKEM768;;
+    11eb) echo SecP256r1MLKEM768;;
+    11ed) echo SecP384r1MLKEM1024;;
+    0200) echo MLKEM512;;
+    0201) echo MLKEM768;;
+    0202) echo MLKEM1024;;
+    11e9) echo SecP256r1MLKEM512;;
+    11ea) echo MLKEM512X25519;;
+    11ee) echo curveSM2MLKEM768;;
+    11ef) echo MLKEM1024X448;;
+    11f0) echo SecP384r1MLKEM768;;
+    639a) echo "SecP256r1Kyber768Draft00, an old draft";;
+    001d) echo X25519;;
+    001e) echo X448;;
+    0017) echo P-256;;
+    0018) echo P-384;;
+    0019) echo P-521;;
     010[0-4]) echo "finite-field Diffie-Hellman 0x$1";; tls1.2) echo "that of TLS 1.2";; *) echo "number 0x$1";;
   esac
 }

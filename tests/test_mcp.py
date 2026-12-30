@@ -159,7 +159,6 @@ class Mcp(Case):
         )
         self.assertEqual([a["error"]["code"] for a in answers], [-32700, -32600, -32600, -32601, -32602, -32600, -32600])
 
-    @unittest.skipUnless(shutil.which("zip"), "needs zip")
     def test_the_bundle_has_four_files(self):
         file = self.dir / "a.mcpb"
         subprocess.run(["sh", ROOT / "mcp/pack.sh", file], check=True, capture_output=True, cwd=self.dir)

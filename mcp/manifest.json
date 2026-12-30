@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "peek-quantum",
   "display_name": "peek-quantum",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Check which TLS servers, SSH connections and local tools support post-quantum key exchange.",
   "long_description": "Peek checks local TLS offers, SSH settings and server replies to the groups it tests. It runs locally without an account, a private key or a remote reporting service. Server and SSH checks contact the hosts you specify.",
   "author": {

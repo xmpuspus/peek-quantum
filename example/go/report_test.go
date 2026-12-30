@@ -2,6 +2,7 @@ package appcheck
 
 import (
 	"crypto/tls"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +19,12 @@ func TestApp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer res.Body.Close()
+	data, err := Evidence(res)
+	var result map[string]any
+	if err != nil || json.Unmarshal(data, &result) != nil || result["group"] != "11ec" || result["verified"] != true {
+		t.Fatalf("unexpected application evidence %s %v", data, err)
+	}
+
 	t.Setenv("PEEK_REPORT", t.TempDir()+"/app.tsv")
 	out, err := Check("../../peek.sh", res.Request.URL.Host, res)
 	if err != nil || !strings.Contains(string(out), "GOOD: the app reported X25519MLKEM768") {
@@ -31,6 +38,9 @@ func TestApp(t *testing.T) {
 		t.Fatal("missing connection")
 	}
 	res.TLS.DidResume = true
+	if _, err := Evidence(res); err == nil {
+		t.Fatal("resumed session emitted evidence")
+	}
 	if _, err := Check("../../peek.sh", res.Request.URL.Host, res); err == nil {
 		t.Fatal("accepted resumed connection")
 	}

@@ -1,0 +1,530 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Peek application session report",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "tool_version",
+    "policy",
+    "registry",
+    "observed_at",
+    "service",
+    "artifact_sha256",
+    "source",
+    "server_verified",
+    "resumed",
+    "protocol",
+    "handshake_signature",
+    "group_id",
+    "group",
+    "class",
+    "complete",
+    "result",
+    "reason"
+  ],
+  "properties": {
+    "schema": {
+      "const": "peek-session-v1"
+    },
+    "tool_version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "policy": {
+      "const": "fresh-rfc10024-v1"
+    },
+    "registry": {
+      "const": "2026-12-30"
+    },
+    "observed_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "service": {
+      "type": "string",
+      "pattern": "^[a-zA-Z][a-zA-Z0-9_-]{0,47}$"
+    },
+    "artifact_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source": {
+      "enum": [
+        "https-response",
+        null
+      ]
+    },
+    "server_verified": {
+      "enum": [
+        true,
+        null
+      ]
+    },
+    "resumed": {
+      "enum": [
+        false,
+        null
+      ]
+    },
+    "protocol": {
+      "enum": [
+        "TLSv1.3",
+        null
+      ]
+    },
+    "handshake_signature": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[a-zA-Z0-9_+-]{1,64}$"
+    },
+    "group_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{4}$"
+    },
+    "group": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "class": {
+      "enum": [
+        "retired",
+        "rfc10024",
+        "standalone",
+        "experimental",
+        "classical",
+        null
+      ]
+    },
+    "complete": {
+      "type": "boolean"
+    },
+    "result": {
+      "enum": [
+        "GOOD",
+        "BAD",
+        "STOP"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "oneOf": [
+    {
+      "properties": {
+        "result": {
+          "const": "STOP"
+        },
+        "complete": {
+          "const": false
+        },
+        "class": {
+          "type": "null"
+        },
+        "source": {
+          "type": "null"
+        },
+        "server_verified": {
+          "type": "null"
+        },
+        "resumed": {
+          "type": "null"
+        },
+        "protocol": {
+          "type": "null"
+        },
+        "handshake_signature": {
+          "type": "null"
+        },
+        "reason": {
+          "enum": [
+            "need an application response",
+            "missing destination",
+            "destination mismatch",
+            "need a fresh connection with a verified server",
+            "missing final HTTP response",
+            "need TLS 1.3 evidence",
+            "unknown group"
+          ]
+        },
+        "group_id": {
+          "type": "null"
+        },
+        "group": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "complete": {
+          "const": true
+        },
+        "source": {
+          "const": "https-response"
+        },
+        "server_verified": {
+          "const": true
+        },
+        "resumed": {
+          "const": false
+        },
+        "protocol": {
+          "const": "TLSv1.3"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "group_id": {
+              "const": "6399"
+            },
+            "group": {
+              "const": "X25519Kyber768Draft00"
+            },
+            "class": {
+              "const": "retired"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11ec"
+            },
+            "group": {
+              "const": "X25519MLKEM768"
+            },
+            "class": {
+              "const": "rfc10024"
+            },
+            "result": {
+              "const": "GOOD"
+            },
+            "reason": {
+              "const": "allowed hybrid"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11eb"
+            },
+            "group": {
+              "const": "SecP256r1MLKEM768"
+            },
+            "class": {
+              "const": "rfc10024"
+            },
+            "result": {
+              "const": "GOOD"
+            },
+            "reason": {
+              "const": "allowed hybrid"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11ed"
+            },
+            "group": {
+              "const": "SecP384r1MLKEM1024"
+            },
+            "class": {
+              "const": "rfc10024"
+            },
+            "result": {
+              "const": "GOOD"
+            },
+            "reason": {
+              "const": "allowed hybrid"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0200"
+            },
+            "group": {
+              "const": "MLKEM512"
+            },
+            "class": {
+              "const": "standalone"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0201"
+            },
+            "group": {
+              "const": "MLKEM768"
+            },
+            "class": {
+              "const": "standalone"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0202"
+            },
+            "group": {
+              "const": "MLKEM1024"
+            },
+            "class": {
+              "const": "standalone"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11e9"
+            },
+            "group": {
+              "const": "SecP256r1MLKEM512"
+            },
+            "class": {
+              "const": "experimental"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11ea"
+            },
+            "group": {
+              "const": "MLKEM512X25519"
+            },
+            "class": {
+              "const": "experimental"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11ee"
+            },
+            "group": {
+              "const": "curveSM2MLKEM768"
+            },
+            "class": {
+              "const": "experimental"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11ef"
+            },
+            "group": {
+              "const": "MLKEM1024X448"
+            },
+            "class": {
+              "const": "experimental"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "11f0"
+            },
+            "group": {
+              "const": "SecP384r1MLKEM768"
+            },
+            "class": {
+              "const": "experimental"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "639a"
+            },
+            "group": {
+              "const": "SecP256r1Kyber768Draft00"
+            },
+            "class": {
+              "const": "retired"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "001d"
+            },
+            "group": {
+              "const": "X25519"
+            },
+            "class": {
+              "const": "classical"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "001e"
+            },
+            "group": {
+              "const": "X448"
+            },
+            "class": {
+              "const": "classical"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0017"
+            },
+            "group": {
+              "const": "P-256"
+            },
+            "class": {
+              "const": "classical"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0018"
+            },
+            "group": {
+              "const": "P-384"
+            },
+            "class": {
+              "const": "classical"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        },
+        {
+          "properties": {
+            "group_id": {
+              "const": "0019"
+            },
+            "group": {
+              "const": "P-521"
+            },
+            "class": {
+              "const": "classical"
+            },
+            "result": {
+              "const": "BAD"
+            },
+            "reason": {
+              "const": "outside RFC 10024"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

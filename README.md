@@ -14,12 +14,34 @@ We used the `bookworm` and `trixie` builds for Linux on arm64. [Compare the imag
 
 <a name="try-the-two-python-images"></a>
 
+## Check the download
+
+Start with a trusted [GitHub CLI](https://cli.github.com/). Sign in with `gh auth login` first. These commands check the immutable release and build record. Only use the folder printed after both checks pass.
+
+```sh
+(
+  set -u
+  work=$(mktemp -d) || exit 1
+  unset CDPATH
+  cd "$work" || exit 1
+  repo=xmpuspus/peek-quantum
+  curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.6.0/peek.sh || exit 1
+  gh release verify-asset v0.6.0 peek.sh --repo "$repo" || exit 1
+  commit=$(gh api "repos/$repo/commits/v0.6.0" --jq .sha) || exit 1
+  test "${#commit}" = 40 || exit 1
+  gh attestation verify peek.sh --repo "$repo" --source-digest "$commit" --source-ref refs/heads/main \
+    --limit 1000 --signer-workflow "$repo/.github/workflows/test.yml" || exit 1
+  pwd
+)
+```
+
+Change into that folder for the pip test. For offline approval with a pinned public key, [check both files with Paste](docs/upgrade.md). Check the desktop bundle before opening it too.
+
 ## Reproduce the pip test
 
 On macOS or Linux, run the following commands with Docker or Podman. Use images you trust. The Bookworm check returned exit code 1 in our test. The Trixie check returned 0.
 
 ```sh
-curl -fsSLO https://github.com/xmpuspus/peek-quantum/releases/download/v0.5.2/peek.sh
 sh peek.sh image python:3.12-slim-bookworm pip index versions requests -i https://PEEK/simple
 sh peek.sh image python:3.12-slim-trixie pip index versions requests -i https://PEEK/simple
 ```
@@ -29,6 +51,21 @@ The command asks pip to list versions of Requests. Peek replaces `PEEK` with a l
 Here, GOOD means pip offered a post-quantum group. To see what a server selects in a replay, use `run` with your app and its usual hostname.
 
 Image tags can change. If your results differ, [compare the image IDs](demo/python.md). Without a container engine, run `sh peek.sh` to check your local tools offline.
+
+## Check a completed HTTPS request
+
+The pip test shows what a client offers. A trusted application test can also report the group from a completed request.
+
+![Two local HTTPS requests pass the server identity check. The hybrid passes the group policy.](assets/request.gif)
+
+From a trusted source checkout, use Python 3.15 and OpenSSL 3.5 or later. The example starts its own HTTPS service on this computer. The first command returns 1 and the second returns 0.
+
+```sh
+python3.15 example/https_test.py X25519
+python3.15 example/https_test.py X25519MLKEM768
+```
+
+[Save a private JSON report or CycloneDX inventory](docs/session.md). The optional policy checks a fresh TLS 1.3 request. It distinguishes server identity, handshake signature and key exchange. The shell tool still works without Python. [Check a signed upgrade with Paste](docs/session.md#try-a-signed-upgrade-with-paste).
 
 ## What a quantum computer can break
 
@@ -83,7 +120,7 @@ Use test data and omit passwords. The command can make real requests. Peek can m
 Add this step after your image build. Set the image, command and destination to match your test.
 
 ```yaml
-- uses: xmpuspus/peek-quantum@v0.5.2
+- uses: xmpuspus/peek-quantum@v0.6.0
   with:
     image: my-app
     run: python app.py --test
@@ -244,7 +281,7 @@ Peek uses `sh`, standard Unix tools and either Perl or `nc`. Install Perl for `a
 | You use | Do this once |
 |---|---|
 | Claude Code, or another agent that reads skills | Copy the folder [skills/peek-quantum](skills/peek-quantum/SKILL.md) into `~/.claude/skills/` |
-| Claude Desktop | Download `peek-quantum.mcpb` from [the newest release](https://github.com/xmpuspus/peek-quantum/releases/latest), and open it |
+| Claude Desktop | [Check the signed bundle](docs/upgrade.md), then open `peek-quantum.mcpb` |
 | Another app with MCP | Let it start `perl mcp/server.pl` from a copy of this repo |
 
 The local MCP server checks tools, SSH and servers. It cannot run arbitrary app commands or images.
