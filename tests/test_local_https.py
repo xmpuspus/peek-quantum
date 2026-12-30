@@ -8,11 +8,20 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tests.helpers import ROOT
 
 
 class LocalHTTPS(unittest.TestCase):
+    @unittest.skipUnless(hasattr(ssl.SSLSocket, "group") or os.getenv("PEEK_NEED_SESSION"), "needs Python 3.15")
+    def test_no_reverse_lookup(self):
+        from example.https_test import request
+
+        with tempfile.TemporaryDirectory() as tmp, patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")):
+            data, port = request("X25519", Path(tmp))
+            self.assertEqual((data["host"], data["port"], data["verified"]), ("127.0.0.1", port, True))
+
     @unittest.skipUnless(hasattr(ssl.SSLSocket, "group") or os.getenv("PEEK_NEED_SESSION"), "needs Python 3.15")
     def test_fresh(self):
         with tempfile.TemporaryDirectory() as tmp:

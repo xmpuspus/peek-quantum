@@ -4,6 +4,7 @@ import argparse
 import http.client
 import http.server
 import json
+import socketserver
 import ssl
 import subprocess
 import sys
@@ -41,6 +42,7 @@ def evidence(connection, response):
 
 class Local(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 5
 
     def log_message(self, *_):
         pass
@@ -65,13 +67,15 @@ def request(group, work):
             "-subj",
             "/CN=localhost",
             "-addext",
-            "subjectAltName=DNS:localhost",
+            "subjectAltName=IP:127.0.0.1",
             "-keyout",
             "local.key",
             "-out",
             "localhost.pem",
         ],
         cwd=work,
+        stdin=subprocess.DEVNULL,
+        timeout=10,
         capture_output=True,
         check=True,
     )
@@ -80,17 +84,20 @@ def request(group, work):
     server.set_groups(group)
     client = ssl.create_default_context(cafile=work / "localhost.pem")
     client.set_groups(group)
-    with http.server.HTTPServer(("127.0.0.1", 0), Local) as service:
+    # HTTPServer resolves its name during bind. Keep this fixture independent of DNS.
+    with socketserver.TCPServer(("127.0.0.1", 0), Local) as service:
+        service.timeout = 5
+        host, port = service.server_address
         service.socket = server.wrap_socket(service.socket, server_side=True)
         thread = threading.Thread(target=service.handle_request, daemon=True)
         thread.start()
-        connection = http.client.HTTPSConnection("localhost", service.server_port, context=client, timeout=5)
+        connection = http.client.HTTPSConnection(host, port, context=client, timeout=5)
         try:
             connection.request("GET", "/")
             response = connection.getresponse()
             result = evidence(connection, response)
             response.read()
-            return result, service.server_port
+            return result, port
         finally:
             connection.close()
             thread.join(timeout=2)
@@ -108,14 +115,15 @@ if __name__ == "__main__":
         work = Path(temp)
         try:
             data, port = request(args.group, work)
-        except (OSError, ValueError, subprocess.CalledProcessError, http.client.HTTPException):
+        except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as error:
+            print(f"STOP: local HTTPS test failed ({type(error).__name__})", file=sys.stderr)
             sys.exit(2)
         print(f"Local HTTPS {data['status']} | {data['protocol']} | server identity checked: {data['verified']}", flush=True)
         cmd = [
             sys.executable,
             ROOT / "session.py",
             "--expect",
-            f"localhost:{port}",
+            f"127.0.0.1:{port}",
             "--alias",
             "checkout",
             "--artifact",
@@ -125,5 +133,8 @@ if __name__ == "__main__":
         ]
         if args.cbom:
             cmd.extend(["--cbom", args.cbom])
-        status = subprocess.run(cmd, input=json.dumps(data), text=True, check=False).returncode
+        try:
+            status = subprocess.run(cmd, input=json.dumps(data), text=True, timeout=5, check=False).returncode
+        except subprocess.TimeoutExpired:
+            parser.error("policy check timed out")
         sys.exit(status if status in (0, 1) else 2)

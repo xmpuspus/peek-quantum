@@ -4,7 +4,7 @@ Use this policy in a trusted HTTPS test. The test must open a new connection, ch
 
 ## Run the local example
 
-Use Python 3.15 with OpenSSL 3.5 or later. The example creates a temporary certificate for localhost. It starts and closes a local server for each request. It does not change your computer's trust settings.
+Use Python 3.15 with OpenSSL 3.5 or later. The example creates a temporary certificate for the loopback address `127.0.0.1`. It starts and closes a local server for each request. It does not change your computer's trust settings.
 
 ```sh
 set -eu

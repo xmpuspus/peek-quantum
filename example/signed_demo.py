@@ -62,7 +62,7 @@ def main():
                     "--alias",
                     "checkout",
                     "--expect",
-                    f"localhost:{port}",
+                    f"127.0.0.1:{port}",
                     "--artifact",
                     installed,
                     "--report",
