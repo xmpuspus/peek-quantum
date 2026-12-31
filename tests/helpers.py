@@ -188,8 +188,13 @@ def client_cpu():
         yield
     finally:
         if restore is not None:
-            os.sched_setaffinity(0, restore)
-            if os.sched_getaffinity(0) != restore:
+            # An IPv6 test treats socket errors as a missing loopback address. A cleanup error must fail that test.
+            try:
+                os.sched_setaffinity(0, restore)
+                current = os.sched_getaffinity(0)
+            except OSError as error:
+                raise RuntimeError("Linux could not restore or check the test CPU set") from error
+            if current != restore:
                 raise RuntimeError("Linux did not restore the test CPU set")
 
 
@@ -228,7 +233,8 @@ class Case(unittest.TestCase):
         if path:
             clean["PATH"] = path
         words = shell.split()
-        command = [shutil.which(words[0]), *words[1:], str(script), *map(str, args)]
+        args = tuple(map(str, args))
+        command = [shutil.which(words[0]), *words[1:], str(script), *args]
         mode = args[2:3] if args[:1] == ("expect",) else args[:1]
         with client_cpu() if mode == ("all",) else contextlib.nullcontext():
             return subprocess.run(command, env=clean, cwd=self.dir, capture_output=True, text=True, timeout=90, input=stdin, check=False)

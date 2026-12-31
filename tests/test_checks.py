@@ -2101,7 +2101,8 @@ class Local(unittest.TestCase):
     def test_whole_cpu_set(self):
         for system, flag, error in (
             ("linux", "1", None),
-            ("linux", "1", OSError(22, "CPU unavailable")),
+            ("linux", "1", "read"),
+            ("linux", "1", "write"),
             ("linux", "0", None),
             ("darwin", "1", None),
         ):
@@ -2110,11 +2111,13 @@ class Local(unittest.TestCase):
                 patch.object(sys, "platform", system),
                 patch.dict(os.environ, PEEK_TEST_ONE_CPU=flag),
                 patch.object(os, "sched_getaffinity", create=True, return_value={2, 5}) as read,
-                patch.object(os, "sched_setaffinity", create=True, side_effect=error) as change,
+                patch.object(os, "sched_setaffinity", create=True) as change,
                 contextlib.redirect_stderr(io.StringIO()) as warning,
             ):
+                if error:
+                    (read if error == "read" else change).side_effect = OSError(22, "CPU unavailable")
                 active = system == "linux" and flag == "1"
-                expected = [call(0, {2})] if active else []
+                expected = [call(0, {2})] if active and error != "read" else []
                 with client_cpu():
                     self.assertEqual(read.call_count, int(active))
                     self.assertEqual(change.call_args_list, expected)
@@ -2129,7 +2132,13 @@ class Local(unittest.TestCase):
     def test_whole_client_launches(self):
         case = Case()
         case.dir = ROOT
-        for args, pinned in ((("all", "true"), True), (("expect", "localhost", "all", "true"), True), (("run", "all"), False)):
+        for args, pinned in (
+            (("all", "true"), True),
+            (("expect", "localhost", "all", "true"), True),
+            ((Path("all"), "true"), True),
+            (("run", "all"), False),
+            (("expect", "localhost", "run", "all"), False),
+        ):
             with (
                 self.subTest(args=args),
                 patch.object(sys, "platform", "linux"),
@@ -2142,15 +2151,16 @@ class Local(unittest.TestCase):
                 self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})] if pinned else [])
 
     def test_whole_cpu_restore_failure(self):
-        for failure, expected in ((OSError(22, "CPU unavailable"), OSError), (None, RuntimeError)):
+        for failure in ("write", "read", "mismatch"):
+            error = OSError(22, "CPU unavailable")
             with (
                 self.subTest(failure=failure),
                 patch.object(sys, "platform", "linux"),
                 patch.dict(os.environ, PEEK_TEST_ONE_CPU="1"),
-                patch.object(os, "sched_getaffinity", create=True, side_effect=[{2, 5}, {2}]),
-                patch.object(os, "sched_setaffinity", create=True, side_effect=[None, failure]) as change,
+                patch.object(os, "sched_getaffinity", create=True, side_effect=[{2, 5}, error if failure == "read" else {2}]),
+                patch.object(os, "sched_setaffinity", create=True, side_effect=[None, error if failure == "write" else None]) as change,
             ):
-                with self.assertRaises(expected), client_cpu():
+                with self.assertRaisesRegex(RuntimeError, "restore"), client_cpu():
                     self.assertEqual(change.call_args_list, [call(0, {2})])
                 self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})])
 
