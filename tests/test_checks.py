@@ -15,6 +15,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import call, patch
 
 from tests.helpers import (
     NEW,
@@ -765,9 +766,13 @@ class Whole(Case):
         if sys.platform == "linux" and os.environ.get("PEEK_TEST_ONE_CPU") == "1":
             # Keep the observer and its children on one CPU. When they run on separate CPUs,
             # a child can exit while the observer reads its files in /proc.
-            allowed = os.sched_getaffinity(0)
-            cls.addClassCleanup(os.sched_setaffinity, 0, allowed)
-            os.sched_setaffinity(0, {min(allowed)})
+            try:
+                allowed = os.sched_getaffinity(0)
+                os.sched_setaffinity(0, {min(allowed)})
+            except OSError as error:
+                print(f"Whole uses the existing CPU set because Linux refused the change: {error}", file=sys.stderr)
+            else:
+                cls.addClassCleanup(os.sched_setaffinity, 0, allowed)
 
     def peek(self, *args, wait=10, **more):
         # The usual time of the script. A busy computer needs it to count the programs that still run.
@@ -1206,6 +1211,7 @@ else:
         # Measure the recording in the client. Extra short-lived commands can trigger a Linux process warning.
         keep = """
 from pathlib import Path
+from unittest.mock import call, patch
 Path("all").write_bytes(b"".join(iter(lambda: s.recv(9999), b"")))
 answer, = Path(os.environ["TMPDIR"]).rglob("*.answer")
 print(answer.stat().st_size, answer)
@@ -2104,6 +2110,38 @@ class Action(Case):
 
 
 class Local(unittest.TestCase):
+    def test_whole_cpu_set(self):
+        # Use a separate class so this check cannot change cleanup for the real tests.
+        class Probe(Whole):
+            pass
+
+        for system, flag, error in (
+            ("linux", "1", None),
+            ("linux", "1", OSError(22, "CPU unavailable")),
+            ("linux", "0", None),
+            ("darwin", "1", None),
+        ):
+            with (
+                self.subTest(system=system, flag=flag, error=error),
+                patch.object(sys, "platform", system),
+                patch.dict(os.environ, PEEK_TEST_ONE_CPU=flag),
+                patch.object(os, "sched_getaffinity", create=True, return_value={2, 5}) as read,
+                patch.object(os, "sched_setaffinity", create=True, side_effect=error) as change,
+                patch.object(sys, "stderr"),
+            ):
+                active = system == "linux" and flag == "1"
+                expected = [call(0, {2})] if active else []
+                try:
+                    Probe.setUpClass()
+                    self.assertEqual(read.call_count, int(active))
+                    self.assertEqual(change.call_args_list, expected)
+                finally:
+                    Probe.doClassCleanups()
+                self.assertFalse(Probe.tearDown_exceptions)
+                if active and error is None:
+                    expected.append(call(0, {2, 5}))
+                self.assertEqual(change.call_args_list, expected)
+
     def test_python_is_new_enough(self):
         self.assertGreaterEqual(sys.version_info, (3, 10))
         self.assertTrue(hasattr(socket, "create_server"))
