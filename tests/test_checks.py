@@ -774,6 +774,8 @@ def client_cpu():
     finally:
         if restore is not None:
             os.sched_setaffinity(0, restore)
+            if os.sched_getaffinity(0) != restore:
+                raise RuntimeError("Linux did not restore the test CPU set")
 
 
 @unittest.skipUnless(shutil.which("perl"), "needs Perl")
@@ -2144,6 +2146,19 @@ class Local(unittest.TestCase):
                 if active and error is None:
                     expected.append(call(0, {2, 5}))
                 self.assertEqual(change.call_args_list, expected)
+
+    def test_whole_cpu_restore_failure(self):
+        for failure, expected in ((OSError(22, "CPU unavailable"), OSError), (None, RuntimeError)):
+            with (
+                self.subTest(failure=failure),
+                patch.object(sys, "platform", "linux"),
+                patch.dict(os.environ, PEEK_TEST_ONE_CPU="1"),
+                patch.object(os, "sched_getaffinity", create=True, side_effect=[{2, 5}, {2}]),
+                patch.object(os, "sched_setaffinity", create=True, side_effect=[None, failure]) as change,
+            ):
+                with self.assertRaises(expected), client_cpu():
+                    self.assertEqual(change.call_args_list, [call(0, {2})])
+                self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})])
 
     def test_python_is_new_enough(self):
         self.assertGreaterEqual(sys.version_info, (3, 10))
