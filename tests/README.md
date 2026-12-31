@@ -39,7 +39,7 @@ sh tests/small.sh
 | `recorder.sh` | A packet recorder sees the same connections as `all`, for 20 real commands. [The last result](recorder.txt) has a date. This one needs Docker and about 12 GB, so GitHub does not run it. |
 | `small.sh` | Runs the main checks on Alpine and Fedora with their versions of `nc`. |
 
-GitHub runs the Python tests on ARM Linux and an Intel Mac for pull requests and pushes to main. The weekly run uses x86 Linux and an ARM Mac. The Ubuntu job checks both Python results and runs the Go and Dockerfile tests on x86 Linux. The other jobs also test databases, the GitHub Action and the local HTTPS example.
+GitHub runs the Python tests on ARM Linux and an Intel Mac for pull requests and pushes to main. The weekly run uses x86 Linux and an ARM Mac. A separate job runs the Go and Dockerfile tests on x86 Linux. The Ubuntu check needs all three jobs to pass. The other jobs also test databases, the GitHub Action and the local HTTPS example.
 
 ## Where the samples come from
 

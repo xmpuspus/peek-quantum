@@ -11,48 +11,57 @@ permissions:
   contents: read
 
 jobs:
-  python:
-    strategy:
-      fail-fast: false
-      matrix:
-        # Swap architectures for the weekly run to exercise both platforms.
-        os:
-          - ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-26.04-arm' }}
-          - ${{ github.event_name == 'schedule' && 'macos-latest' || 'macos-26-intel' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 55 || 25 }}
+  linux:
+    runs-on: ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-26.04-arm' }}
+    timeout-minutes: 25
     env:
-      # Both systems have OpenSSL 3.5 or newer, so the comparison with real connections must run here.
       PEEK_NEED_ALL: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Shells and versions of awk treat odd bytes in different ways, so more of them find more faults.
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd python3-jsonschema
-      - if: runner.os == 'Linux'
-        run: PEEK_NEED_READER=1 /usr/bin/python3 -B -m unittest -v tests.test_baseline
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends ksh93u+m mksh yash zsh gawk mawk original-awk netcat-openbsd python3-jsonschema
+      - run: PEEK_NEED_READER=1 /usr/bin/python3 -B -m unittest -v tests.test_baseline
       - run: python3 -m unittest -v
 
-  full:
-    name: full (ubuntu-latest)
-    needs: python
-    if: ${{ always() }}
+  macos:
+    runs-on: ${{ github.event_name == 'schedule' && 'macos-latest' || 'macos-26-intel' }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 25 || 55 }}
+    env:
+      PEEK_NEED_ALL: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest -v
+
+  containers:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      # A skipped job can satisfy a required check. Fail explicitly if either Python job did not pass.
-      - name: Require both Python results
-        env:
-          RESULT: ${{ needs.python.result }}
-        run: test "$RESULT" = success
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
       # Does "fix" read a Dockerfile as the real Docker does?
       - run: python3 -m tests.dockerfiles
+
+  # Keep the required Ubuntu check. A skipped or cancelled dependency must not count as a pass.
+  full:
+    name: full (ubuntu-latest)
+    needs: [linux, macos, containers]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require all three results
+        env:
+          LINUX: ${{ needs.linux.result }}
+          MACOS: ${{ needs.macos.result }}
+          CONTAINERS: ${{ needs.containers.result }}
+        run: test "$LINUX $MACOS $CONTAINERS" = "success success success"
 
   lint:
     runs-on: ubuntu-latest
@@ -156,7 +165,7 @@ jobs:
             python3 -B -m unittest -v tests.test_local_https tests.test_session
 
   package:
-    needs: [python, full, lint, small, action, databases, session]
+    needs: [full, lint, small, action, databases, session]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
