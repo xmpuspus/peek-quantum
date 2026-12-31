@@ -26,6 +26,7 @@ from tests.helpers import (
     ROOT,
     SHELLS,
     Case,
+    client_cpu,
     extension,
     groups_in,
     hello,
@@ -757,35 +758,13 @@ class Program(Case):
         self.assertEqual((run.returncode, run.stdout.split(".")[0]), (2, "STOP: cat did not connect through me"))
 
 
-@contextlib.contextmanager
-def client_cpu():
-    """Schedule the test client and observer together while Peek reads process files on Linux."""
-    restore = None
-    if sys.platform == "linux" and os.environ.get("PEEK_TEST_ONE_CPU") == "1":
-        try:
-            allowed = os.sched_getaffinity(0)
-            os.sched_setaffinity(0, {min(allowed)})
-        except OSError as error:
-            print(f"Using the existing CPU set because Linux refused the change: {error}", file=sys.stderr)
-        else:
-            restore = allowed
-    try:
-        yield
-    finally:
-        if restore is not None:
-            os.sched_setaffinity(0, restore)
-            if os.sched_getaffinity(0) != restore:
-                raise RuntimeError("Linux did not restore the test CPU set")
-
-
 @unittest.skipUnless(shutil.which("perl"), "needs Perl")
 class Whole(Case):
     """A whole command, with every connection that it makes."""
 
     def peek(self, *args, wait=10, **more):
         # The usual time of the script. A busy computer needs it to count the programs that still run.
-        with client_cpu():
-            return super().peek(*args, wait=wait, **more)
+        return super().peek(*args, wait=wait, **more)
 
     def both(self, *hosts, groups=(NEW, OLD), after=""):
         client = " ".join(map(str, self.client(hello(groups))))
@@ -2146,6 +2125,21 @@ class Local(unittest.TestCase):
                 if active and error is None:
                     expected.append(call(0, {2, 5}))
                 self.assertEqual(change.call_args_list, expected)
+
+    def test_whole_client_launches(self):
+        case = Case()
+        case.dir = ROOT
+        for args, pinned in ((("all", "true"), True), (("expect", "localhost", "all", "true"), True), (("run", "all"), False)):
+            with (
+                self.subTest(args=args),
+                patch.object(sys, "platform", "linux"),
+                patch.dict(os.environ, PEEK_TEST_ONE_CPU="1"),
+                patch.object(os, "sched_getaffinity", create=True, return_value={2, 5}),
+                patch.object(os, "sched_setaffinity", create=True) as change,
+                patch.object(subprocess, "run", side_effect=lambda *a, **kw: list(change.call_args_list)),
+            ):
+                self.assertEqual(case.peek(*args), [call(0, {2})] if pinned else [])
+                self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})] if pinned else [])
 
     def test_whole_cpu_restore_failure(self):
         for failure, expected in ((OSError(22, "CPU unavailable"), OSError), (None, RuntimeError)):

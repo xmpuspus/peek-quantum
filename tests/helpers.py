@@ -172,6 +172,27 @@ def run_steps(folder, steps, *words, timeout=None):
     return subprocess.run(["sh", script, *words], cwd=folder, capture_output=True, text=True, check=False, timeout=timeout)
 
 
+@contextlib.contextmanager
+def client_cpu():
+    """Schedule the test client and observer together while Peek reads process files on Linux."""
+    restore = None
+    if sys.platform == "linux" and os.environ.get("PEEK_TEST_ONE_CPU") == "1":
+        try:
+            allowed = os.sched_getaffinity(0)
+            os.sched_setaffinity(0, {min(allowed)})
+        except OSError as error:
+            print(f"Using the existing CPU set because Linux refused the change: {error}", file=sys.stderr)
+        else:
+            restore = allowed
+    try:
+        yield
+    finally:
+        if restore is not None:
+            os.sched_setaffinity(0, restore)
+            if os.sched_getaffinity(0) != restore:
+                raise RuntimeError("Linux did not restore the test CPU set")
+
+
 class Case(unittest.TestCase):
     talkers = ("perl", "nc")
 
@@ -208,7 +229,9 @@ class Case(unittest.TestCase):
             clean["PATH"] = path
         words = shell.split()
         command = [shutil.which(words[0]), *words[1:], str(script), *map(str, args)]
-        return subprocess.run(command, env=clean, cwd=self.dir, capture_output=True, text=True, timeout=90, input=stdin, check=False)
+        mode = args[2:3] if args[:1] == ("expect",) else args[:1]
+        with client_cpu() if mode == ("all",) else contextlib.nullcontext():
+            return subprocess.run(command, env=clean, cwd=self.dir, capture_output=True, text=True, timeout=90, input=stdin, check=False)
 
     def check(self, want, done, *texts):
         """The answer has the right word, the right exit code and these texts, and it leaves nothing behind."""

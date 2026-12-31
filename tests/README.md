@@ -12,7 +12,7 @@ python3 -m unittest
 
 You need Python 3.10 or newer. The tests take two or three minutes. Each one works in its own temporary folder and removes it at the end.
 
-The Linux job asks for one CPU for the client checks in `Whole`. Peek and the child programs then share that CPU. The tests restore the original CPU set before the shutdown checks. If Linux refuses the change, the tests print a warning and use the existing CPU set. To use the same setting on Linux, run `PEEK_TEST_ONE_CPU=1 python3 -m unittest -v tests.test_checks.Whole`.
+The Linux job asks for one CPU for the client checks of `all` and `expect HOST all`. Peek and the child programs then share that CPU. The tests restore the original CPU set before the shutdown checks. If Linux refuses the change, the tests print a warning and use the existing CPU set. To use the same setting on Linux, run `PEEK_TEST_ONE_CPU=1 python3 -m unittest -v tests.test_checks.Whole tests.test_reports.Reports.test_whole`.
 
 If Python is unavailable, run the short suite.
 
@@ -41,7 +41,7 @@ sh tests/small.sh
 | `recorder.sh` | A packet recorder sees the same connections as `all`, for 20 real commands. [The last result](recorder.txt) has a date. This one needs Docker and about 12 GB, so GitHub does not run it. |
 | `small.sh` | Runs the main checks on Alpine and Fedora with their versions of `nc`. |
 
-GitHub runs the Python tests on macOS and Linux for each change. It runs container tests on Linux and tests the GitHub Action on real images.
+GitHub runs the Python tests on an Intel Mac and Linux for each change. The weekly run uses an ARM Mac and Linux. It runs container tests on Linux and tests the GitHub Action on real images.
 
 ## Where the samples come from
 
