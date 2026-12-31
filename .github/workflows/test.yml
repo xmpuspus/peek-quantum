@@ -11,13 +11,13 @@ permissions:
   contents: read
 
 jobs:
-  full:
+  python:
     strategy:
       fail-fast: false
       matrix:
-        # Use the Intel Mac pool for releases and keep the weekly run on ARM.
+        # Swap architectures for the weekly run to exercise both platforms.
         os:
-          - ubuntu-latest
+          - ${{ github.event_name == 'schedule' && 'ubuntu-latest' || 'ubuntu-26.04-arm' }}
           - ${{ github.event_name == 'schedule' && 'macos-latest' || 'macos-26-intel' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.os == 'macos-26-intel' && 55 || 25 }}
@@ -34,13 +34,25 @@ jobs:
       - if: runner.os == 'Linux'
         run: PEEK_NEED_READER=1 /usr/bin/python3 -B -m unittest -v tests.test_baseline
       - run: python3 -m unittest -v
+
+  full:
+    name: full (ubuntu-latest)
+    needs: python
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      # A skipped job can satisfy a required check. Fail explicitly if either Python job did not pass.
+      - name: Require both Python results
         env:
-          PEEK_TEST_ONE_CPU: "1"  # Only Linux tests of the all command use this setting.
-      - if: runner.os == 'Linux'
-        run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
+          RESULT: ${{ needs.python.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
       # Does "fix" read a Dockerfile as the real Docker does?
-      - if: runner.os == 'Linux'
-        run: python3 -m tests.dockerfiles
+      - run: python3 -m tests.dockerfiles
 
   lint:
     runs-on: ubuntu-latest
@@ -144,7 +156,7 @@ jobs:
             python3 -B -m unittest -v tests.test_local_https tests.test_session
 
   package:
-    needs: [full, lint, small, action, databases, session]
+    needs: [python, full, lint, small, action, databases, session]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

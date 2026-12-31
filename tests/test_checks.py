@@ -2,7 +2,6 @@
 
 import contextlib
 import csv
-import io
 import os
 import re
 import shutil
@@ -16,7 +15,6 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import call, patch
 
 from tests.helpers import (
     NEW,
@@ -26,7 +24,6 @@ from tests.helpers import (
     ROOT,
     SHELLS,
     Case,
-    client_cpu,
     extension,
     groups_in,
     hello,
@@ -1115,8 +1112,7 @@ else:
                 preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
             )
 
-        # Restore the normal CPU set before the shutdown checks below.
-        with client_cpu(), serve(picks(NEW, OLD)) as new:
+        with serve(picks(NEW, OLD)) as new:
             client = " ".join(map(str, self.client()))
             # Control-C: the command ends, and the table comes.
             run = start(f"{client} {new} {self.dir}/first; sleep 44.{marker}")
@@ -2098,72 +2094,6 @@ class Action(Case):
 
 
 class Local(unittest.TestCase):
-    def test_whole_cpu_set(self):
-        for system, flag, error in (
-            ("linux", "1", None),
-            ("linux", "1", "read"),
-            ("linux", "1", "write"),
-            ("linux", "0", None),
-            ("darwin", "1", None),
-        ):
-            with (
-                self.subTest(system=system, flag=flag, error=error),
-                patch.object(sys, "platform", system),
-                patch.dict(os.environ, PEEK_TEST_ONE_CPU=flag),
-                patch.object(os, "sched_getaffinity", create=True, return_value={2, 5}) as read,
-                patch.object(os, "sched_setaffinity", create=True) as change,
-                contextlib.redirect_stderr(io.StringIO()) as warning,
-            ):
-                if error:
-                    (read if error == "read" else change).side_effect = OSError(22, "CPU unavailable")
-                active = system == "linux" and flag == "1"
-                expected = [call(0, {2})] if active and error != "read" else []
-                with client_cpu():
-                    self.assertEqual(read.call_count, int(active))
-                    self.assertEqual(change.call_args_list, expected)
-                if error is not None:
-                    self.assertIn("Linux refused the change", warning.getvalue())
-                else:
-                    self.assertEqual(warning.getvalue(), "")
-                if active and error is None:
-                    expected.append(call(0, {2, 5}))
-                self.assertEqual(change.call_args_list, expected)
-
-    def test_whole_client_launches(self):
-        case = Case()
-        case.dir = ROOT
-        for args, pinned in (
-            (("all", "true"), True),
-            (("expect", "localhost", "all", "true"), True),
-            ((Path("all"), "true"), True),
-            (("run", "all"), False),
-            (("expect", "localhost", "run", "all"), False),
-        ):
-            with (
-                self.subTest(args=args),
-                patch.object(sys, "platform", "linux"),
-                patch.dict(os.environ, PEEK_TEST_ONE_CPU="1"),
-                patch.object(os, "sched_getaffinity", create=True, return_value={2, 5}),
-                patch.object(os, "sched_setaffinity", create=True) as change,
-                patch.object(subprocess, "run", side_effect=lambda *a, **kw: list(change.call_args_list)),
-            ):
-                self.assertEqual(case.peek(*args), [call(0, {2})] if pinned else [])
-                self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})] if pinned else [])
-
-    def test_whole_cpu_restore_failure(self):
-        for failure in ("write", "read", "mismatch"):
-            error = OSError(22, "CPU unavailable")
-            with (
-                self.subTest(failure=failure),
-                patch.object(sys, "platform", "linux"),
-                patch.dict(os.environ, PEEK_TEST_ONE_CPU="1"),
-                patch.object(os, "sched_getaffinity", create=True, side_effect=[{2, 5}, error if failure == "read" else {2}]),
-                patch.object(os, "sched_setaffinity", create=True, side_effect=[None, error if failure == "write" else None]) as change,
-            ):
-                with self.assertRaisesRegex(RuntimeError, "restore"), client_cpu():
-                    self.assertEqual(change.call_args_list, [call(0, {2})])
-                self.assertEqual(change.call_args_list, [call(0, {2}), call(0, {2, 5})])
-
     def test_python_is_new_enough(self):
         self.assertGreaterEqual(sys.version_info, (3, 10))
         self.assertTrue(hasattr(socket, "create_server"))
