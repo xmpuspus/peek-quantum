@@ -12,6 +12,8 @@ python3 -m unittest
 
 You need Python 3.10 or newer. The tests take two or three minutes. Each one works in its own temporary folder and removes it at the end.
 
+The Linux job runs the `Whole` tests on one CPU. Peek and the child programs share that CPU while Peek reads their files in `/proc`. The tests restore the original CPU set when the class ends. To use the same setting on Linux, run `PEEK_TEST_ONE_CPU=1 python3 -m unittest -v tests.test_checks.Whole`.
+
 If Python is unavailable, run the short suite.
 
 ```

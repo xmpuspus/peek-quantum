@@ -759,6 +759,16 @@ class Program(Case):
 class Whole(Case):
     """A whole command, with every connection that it makes."""
 
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if sys.platform == "linux" and os.environ.get("PEEK_TEST_ONE_CPU") == "1":
+            # Keep the observer and its children on one CPU. When they run on separate CPUs,
+            # a child can exit while the observer reads its files in /proc.
+            allowed = os.sched_getaffinity(0)
+            cls.addClassCleanup(os.sched_setaffinity, 0, allowed)
+            os.sched_setaffinity(0, {min(allowed)})
+
     def peek(self, *args, wait=10, **more):
         # The usual time of the script. A busy computer needs it to count the programs that still run.
         return super().peek(*args, wait=wait, **more)

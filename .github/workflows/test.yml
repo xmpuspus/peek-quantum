@@ -31,6 +31,8 @@ jobs:
       - if: runner.os == 'Linux'
         run: PEEK_NEED_READER=1 /usr/bin/python3 -B -m unittest -v tests.test_baseline
       - run: python3 -m unittest -v
+        env:
+          PEEK_TEST_ONE_CPU: "1"  # Only the Linux whole-command tests use this setting.
       - if: runner.os == 'Linux'
         run: docker run --rm --network none -v "$PWD:/project:ro" -w /project/example/go golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 go test -v
       # Does "fix" read a Dockerfile as the real Docker does?
